@@ -53,6 +53,7 @@ html:has(#book[open]){overflow:hidden}
   font-family:-apple-system,BlinkMacSystemFont,sans-serif;overscroll-behavior:contain}
 #book[open]{display:flex;flex-direction:column}
 #book.dark{--paper:#18201e;--ink:#d2d7ce;--dim:#9daca4;--line:#34433c;--accent:#91d6af;color-scheme:dark}
+#book summary{color:var(--accent)}
 #book button,#book a{font:inherit;font-size:14px;min-height:44px;width:auto;color:var(--accent);padding:10px 9px;background:none;flex:none}
 #book button:disabled{opacity:.4}
 #book .bar{display:flex;align-items:center;justify-content:space-between;gap:2px;padding:0 max(7px,env(safe-area-inset-left));border-bottom:1px solid var(--line)}
@@ -145,7 +146,7 @@ html:has(#book[open]){overflow:hidden}
     <button id="nextRead">下一章</button>
   </div>
 </dialog>
-<script src="/static/reader.js?v=8.1" defer></script>
+<script src="/static/reader.js?v=9" defer></script>
 
 <script>
 (function(){
