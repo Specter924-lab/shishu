@@ -55,5 +55,42 @@ class SearchQualityTests(unittest.TestCase):
         self.assertEqual(len(merge_results(results, "books")), 2)
 
 
+class DirectSourceTests(unittest.TestCase):
+    def test_share_and_preview_ids(self):
+        for url in ("https://pan.baidu.com/s/abc?pwd=1234",
+                    "https://books.google.com/books?id=abc"):
+            self.assertEqual(canonical_url(url), url)
+
+    def test_links_are_preserved(self):
+        rows = [make_result(site, "同名书", "https://example.org/" + site, authors=["甲"])
+                for site in ("first", "second")]
+        merged = merge_results(rows, "all")
+        self.assertEqual(len(merged), 1)
+        self.assertEqual(len(merged[0]["links"]), 2)
+
+    def test_query_is_not_a_partial_author_match(self):
+        from main import match
+        self.assertFalse(match("活着", "活法", ["活着的鱼"]))
+
+    def test_isbn_excludes_web_and_novels(self):
+        import main
+        from unittest.mock import patch
+        with patch.object(main, "search_books", return_value=([], [])) as books, \
+             patch.object(main, "search_novels") as novels, patch.object(main, "search_netdisk") as pan:
+            main.search(main.SearchRequest(query="978-7-04-061053-6"))
+            books.assert_called_once_with("9787040610536")
+            novels.assert_not_called()
+            pan.assert_not_called()
+
+    def test_qidian_author_and_url(self):
+        import main
+        from unittest.mock import patch
+        html = '<a href="//m.qidian.com/chapter/123/0/" title="测试在线阅读"><p class="_searchBookAuthor_1">甲</p></a>'
+        with patch.object(main, "fetch_html", return_value=html):
+            rows = main.novels("测试", "qidian")
+            self.assertEqual(rows[0]["authors"], ["甲"])
+            self.assertEqual(rows[0]["url"], "https://m.qidian.com/book/123/")
+
+
 if __name__ == "__main__":
     unittest.main()
