@@ -219,5 +219,23 @@ class ReadingTests(unittest.TestCase):
             self.assertEqual([r["title"] for r in main.wikisource("呐喊")],["呐喊"])
 
 
+class MobileCatalogTests(unittest.TestCase):
+    def test_locks_and_chapter_redirect(self):
+        import main
+        from unittest.mock import patch
+        html = ('<title>测试最新章节</title><li><a href="https://mip.ciweimao.com/chapter/123">第一章</a></li>'
+                '<li><a href="https://mip.ciweimao.com/chapter/124"><i class="icon-lock"></i>第二章</a></li>')
+        self.assertEqual(main.cwm_index(html),[("123","第一章",False),("124","第二章",True)])
+        with patch.object(main,"fetch_html",return_value=html):
+            self.assertEqual(main.mobile_catalog("1",True).headers["location"],"https://mip.ciweimao.com/chapter/123")
+            self.assertIn("🔒 第二章",main.mobile_catalog("1").body.decode())
+
+    def test_segment_retrieval_requires_all_terms(self):
+        import main
+        from unittest.mock import patch
+        with patch.object(main,"novels",return_value=[{"title":"方舟与圣骏堡"},{"title":"圣骏堡"}]):
+            self.assertEqual(main.cwm_segments("方舟 圣骏堡"),[{"title":"方舟与圣骏堡"}])
+
+
 if __name__ == "__main__":
     unittest.main()
