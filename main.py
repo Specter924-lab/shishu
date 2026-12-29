@@ -712,7 +712,7 @@ def home():
 
 @app.get("/health")
 def health():
-    return {"ok": True, "app": "shishu-search-v8"}
+    return {"ok": True, "app": "shishu-search-v8.1"}
 
 def snapshots(req: SearchRequest):
     query = unicodedata.normalize("NFKC", req.query).strip().strip("《》").strip()
@@ -844,7 +844,7 @@ def alternate_candidate(source, cid, site, bid):
     if not row:
         return None
     doc = reader.chapter(site, bid, row["id"], Response())
-    if doc["locked"] or not doc["paragraphs"]:
+    if doc["locked"]:
         return None
     return {**doc, "source": other["source"], "name": row["name"]}
 
@@ -896,7 +896,7 @@ def alternate(site: str, bid: str, cid: str, response: Response):
         raise HTTPException(404, "目录没有该章节")
     if not normalize_text(source.get("author","")):
         return {"paragraphs": [], "message":"未能核实作者，已停止自动匹配。"}
-    pending, attempted, failed = {}, set(), []
+    pending, attempted, failed, links = {}, set(), [], []
     for key, candidate in other_editions(source, site):
         if key in attempted:
             continue
@@ -916,14 +916,18 @@ def alternate(site: str, bid: str, cid: str, response: Response):
             except Exception:
                 failed.append(label)
                 continue
-            if doc:
+            if doc and doc["paragraphs"]:
                 return doc
+            if doc:
+                links.append({"source": doc["source"], "url": doc["url"]})
     except TimeoutError:
         failed.extend(pending.values())
     finally:
         for future in pending:
             future.cancel()
     msg = f"已核对 {len(attempted)-len(failed)} 个其他平台，未找到可确认的同章公开正文。"
+    if links:
+        msg = "其他平台有同章目录，但未返回可直接显示的正文。可到原站查看，阅读权限以平台为准。"
     if failed:
         msg += "未能核对：" + "、".join(failed) + "。"
-    return {"paragraphs": [], "message": msg}
+    return {"paragraphs": [], "message": msg, "links": links}
