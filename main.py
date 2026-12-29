@@ -1,7 +1,9 @@
 from html import unescape
 from urllib.parse import quote, parse_qsl, urlencode
 import base64
-from concurrent.futures import ThreadPoolExecutor
+import json
+from fastapi.responses import StreamingResponse
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from difflib import SequenceMatcher
 from html.parser import HTMLParser
 import re
@@ -106,7 +108,7 @@ def merge_results(results, category):
         if not url:
             continue
         kind = row.get("_kind", category)
-        key = urls.setdefault(url, (kind, normalize_text(row["title"]),
+        key = urls.setdefault(url, ("share" if kind == "netdisk" else "work", normalize_text(row["title"]),
                                     normalize_text(" ".join(row["authors"]))))
         if key not in groups:
             groups[key] = {**row, "url": url, "links": []}
@@ -364,7 +366,7 @@ def search_books(query):
         jobs.extend([("微信读书", weread, query, "books"),
                      ("Google Books", search_google_books_title, query),
                      ("Open Library", search_open_library_title, query)])
-    return run_sources(jobs)
+    return jobs
 
 
 def search_novels(query, platform):
@@ -372,7 +374,7 @@ def search_novels(query, platform):
             [("qidian", "起点"), ("ciweimao", "刺猬猫")] if platform in ("all", key)]
     if platform == "all":
         jobs.append(("微信读书", weread, query, "novels"))
-    return run_sources(jobs)
+    return jobs
 
 
 def search_netdisk(query, platform):
@@ -402,15 +404,16 @@ def home():
 
 @app.get("/health")
 def health():
-    return {"ok": True, "app": "shishu-search-v3"}
+    return {"ok": True, "app": "shishu-search-v3.1"}
 
-@app.post("/api/search")
-def search(req: SearchRequest):
+def snapshots(req: SearchRequest):
     query = unicodedata.normalize("NFKC", req.query).strip().strip("《》").strip()
     if not query:
-        return {"count": 0, "results": [], "errors": ["请输入书名或作者"]}
+        yield {"count": 0, "results": [], "errors": ["请输入书名或作者"]}
+        return
     if len(query) > 100:
-        return {"count": 0, "results": [], "errors": ["搜索词最多 100 个字符"]}
+        yield {"count": 0, "results": [], "errors": ["搜索词最多 100 个字符"]}
+        return
 
     category = req.category if req.category in ("all", "books", "novels", "netdisk") else "all"
     platform = req.platform if req.platform in ("all", "ciweimao", "qidian") else "all"
@@ -418,26 +421,51 @@ def search(req: SearchRequest):
         category = "books"
         query = clean_isbn(query)
     if category == "books" and len(clean_isbn(query)) in (10, 13) and not is_isbn(query):
-        return {"count": 0, "results": [], "errors": ["ISBN 校验未通过，请检查号码后重试"]}
+        yield {"count": 0, "results": [], "errors": ["ISBN 校验未通过，请检查号码后重试"]}
+        return
 
     categories = ("books", "novels", "netdisk") if category == "all" else (category,)
-    tasks, results, errors = [], [], []
-    with ThreadPoolExecutor(max_workers=8) as pool:
-        for item_category in categories:
-            if item_category == "books":
-                tasks.append(pool.submit(search_books, query))
-            elif item_category == "novels":
-                tasks.append(pool.submit(search_novels, query, platform))
-            else:
-                tasks.append(pool.submit(search_netdisk, query, platform))
+    jobs, results, errors = [], [], []
+    for kind in categories:
+        if kind == "books":
+            sources = search_books(query)
+        elif kind == "novels":
+            sources = search_novels(query, platform)
+        else:
+            sources = [("公开网盘", search_netdisk, query, platform)]
+        jobs.extend((kind, *source) for source in sources)
 
-        for kind, future in zip(categories, tasks):
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        pending = {pool.submit(fn, *args): (kind, name)
+                   for kind, name, fn, *args in jobs}
+        for done, future in enumerate(as_completed(pending), 1):
+            kind, name = pending[future]
             try:
                 value = future.result()
-                results.extend(dict(r, _kind=kind) for r in value[0])
-                errors.extend(value[1])
+                if isinstance(value, tuple):
+                    value, warnings = value
+                    errors.extend(warnings)
+                results.extend(dict(row, _kind=kind) for row in value)
             except Exception:
-                errors.append("数据源暂不可用")
+                errors.append(name + "暂不可用")
+            cards = merge_results(results, category)
+            for card in cards:
+                card["exact"] = (is_isbn(query) or normalize_text(query) == normalize_text(card["title"])
+                                 or any(normalize_text(query) == normalize_text(a) for a in card["authors"]))
+            cards.sort(key=lambda card: not card["exact"])
+            yield {"count": len(cards), "results": cards, "errors": list(dict.fromkeys(errors)),
+                   "done": done, "total": len(jobs), "source": name}
 
-    final_results = merge_results(results, category if category != "all" else "all")
-    return {"count": len(final_results), "results": final_results, "errors": list(dict.fromkeys(errors))[:8]}
+
+@app.post("/api/search")
+def search(req: SearchRequest):
+    for result in snapshots(req):
+        pass
+    return result
+
+
+@app.post("/api/search/stream")
+def stream(req: SearchRequest):
+    lines = (json.dumps(row, ensure_ascii=False) + "\n" for row in snapshots(req))
+    return StreamingResponse(lines, media_type="application/x-ndjson",
+                             headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
