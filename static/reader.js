@@ -179,6 +179,21 @@ async function checkOther(ratio){
     if(ctl!==currentRequest)return;
     if(doc.paragraphs.length){showBody(doc,ratio);return;}
     $("rMessage").textContent=(row.locked?"🔒 原站已锁定。":"")+doc.message;
+    if(doc.checks?.length){
+      const panel=document.createElement("details");
+      const summary=document.createElement("summary");
+      summary.textContent="各平台核对结果";
+      panel.appendChild(summary);
+      for(const check of doc.checks){
+        const item=document.createElement("div");
+        item.style.cssText="font-size:14px;line-height:1.7;margin:8px 0;color:var(--dim)";
+        item.textContent=check.source+" · "+check.status+
+          (check.queries?"（检索 "+check.queries+" 次）":"")+
+          (check.warning?" · "+check.warning:"");
+        panel.appendChild(item);
+      }
+      alternativeLinks.appendChild(panel);
+    }
     for(const link of doc.links||[]){
       if(!link.url.startsWith("https://"))continue;
       const a=document.createElement("a");
