@@ -172,13 +172,13 @@ def mobile_catalog(book_id: str, first: bool = False):
     <a href="{detail}">原站作品页 ↗</a>{rows}</html>""")
 
 
-def cwm_segments(query):
+def cwm_segments(query, platform="ciweimao"):
     parts = [s for s in re.split(r"[，,。！!？?、：:;；\s]+", query) if len(normalize_text(s)) >= 2]
     if len(parts) < 2:
         return []
     # A distinctive final phrase often survives title edits and abbreviations.
     term = parts[-1] if len(parts[-1]) >= 3 else max(parts, key=len)
-    return [row for row in novels(term, "ciweimao")
+    return [row for row in novels(term, platform)
             if all(normalize_text(part) in normalize_text(row["title"]) for part in parts)]
 
 
@@ -696,9 +696,27 @@ def indexed_novels(query, platform):
     return rows
 
 
+def zongheng(query, site="zh"):
+    data=get_json("https://search.zongheng.com/search/book",{"keyword":query})
+    if data.get("code")!=0:
+        raise ValueError("纵横未完成检索")
+    results=[]
+    for book in data["data"]["datas"]["list"] or []:
+        bid=str(book["bookId"])
+        title=reader.plain(book["name"])
+        authors=[reader.plain(book.get("authorName") or "")]
+        score=match(query,title,authors)
+        if score and re.fullmatch("[0-9]{1,20}",bid):
+            results.append(make_result("纵横中文网",title,f"https://book.zongheng.com/book/{bid}.html",
+                                       reader.plain(book.get("description") or "")[:100],authors,score+.05))
+    return results
+
+
 def search_novels(query, platform):
     jobs = [(label, novels, query, key) for key,label in
             [("qidian", "起点"), ("ciweimao", "刺猬猫")] if platform in ("all", key)]
+    if platform in ("all","zh"):
+        jobs.append(("纵横中文网",zongheng,query,"zh"))
     for key, label in (("sf", "菠萝包轻小说"), ("sd", "书耽")):
         if platform in ("all", "small", key):
             jobs.append((label, niche, query, key))
@@ -707,8 +725,10 @@ def search_novels(query, platform):
             jobs.append((label, extra_novels, query, key))
     if platform == "all":
         jobs.append(("微信读书", weread, query, "novels"))
-    if platform in ("all", "ciweimao") and re.search(r"[，,。！!？?、：:;；\s]", query):
-        jobs.append(("刺猬猫分词", cwm_segments, query))
+    if re.search(r"[，,。！!？?、：:;；\s]", query):
+        for site,label in (("ciweimao","刺猬猫"),("qidian","起点")):
+            if platform in ("all",site):
+                jobs.append((label+"分词", cwm_segments, query, site))
     if platform in ("qidian", "ciweimao"):
         jobs.append(("网页索引", indexed_novels, query, platform))
     return jobs
@@ -741,7 +761,7 @@ def home():
 
 @app.get("/health")
 def health():
-    return {"ok": True, "app": "shishu-search-v10"}
+    return {"ok": True, "app": "shishu-search-v11"}
 
 def snapshots(req: SearchRequest):
     query = unicodedata.normalize("NFKC", req.query).strip().strip("《》").strip()
@@ -754,7 +774,7 @@ def snapshots(req: SearchRequest):
 
     query = simplified(query)
     category = req.category if req.category in ("all", "books", "novels", "netdisk", "downloads") else "all"
-    platform = req.platform if req.platform in ("all", "ciweimao", "qidian", "sf", "sd", "small", *EXTRA) else "all"
+    platform = req.platform if req.platform in ("all", "ciweimao", "qidian", "sf", "sd", "small", "zh", *EXTRA) else "all"
     if category in ("all", "books") and re.fullmatch(r"(?i)(?:ISBN(?:-1[03])?[: ]*)?[0-9Xx —–-]+", query) and len(clean_isbn(query)) in (10, 13):
         category = "books"
         query = clean_isbn(query)
@@ -863,7 +883,11 @@ def equivalent_entry(primary, cid, other, include_locked=False):
     same = normalize_text(src[pos]["name"]) == normalize_text(dst[idx]["name"])
     context = any(0 <= pos+d < len(a) and 0 <= idx+d < len(b)
                   and a[pos+d] and a[pos+d] == b[idx+d] for d in (-1, 1))
-    if context or (same and pos == idx and len(target) >= 4):
+    # Some editions add announcements and volume prefaces between chapters.
+    nearby = all(any(a[i] and a[i]==b[j] and a.count(a[i])==b.count(b[j])==1
+                     for i in range(pos+d,pos+3*d,d) if 0<=i<len(a)
+                     for j in range(idx+d,idx+3*d,d) if 0<=j<len(b)) for d in (-1,1))
+    if context or (nearby and len(target)>=3) or (same and pos == idx and len(target) >= 4):
         return dst[idx]
 
 
@@ -884,6 +908,10 @@ def other_editions(source, site):
     for key in reader.SITES:
         if key != site:
             fn = novels if key in ("ciweimao", "qidian") else extra_novels
+            if key in ("sd","sf"):
+                fn=niche
+            elif key=="zh":
+                fn=zongheng
             yield key, fn
 
 
@@ -1053,6 +1081,10 @@ def web_url(url):
 
 def discover(engine, title, author, chapter):
     terms = title if engine=="维基文库" else '"'+title+'" '+('"'+chapter+'"' if chapter else author+' 全文')
+    if chapter and engine=="必应":
+        terms=title+" "+chapter
+    elif chapter and engine=="DuckDuckGo" and author:
+        terms='"'+chapter+'" "'+author+'"'
     import urllib.request
     import urllib.error
     class NoRedirect(urllib.request.HTTPRedirectHandler):
