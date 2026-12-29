@@ -45,6 +45,34 @@ summary{padding:9px 0;color:#176b52;cursor:pointer}
 .saved a{display:inline-block;padding:10px 10px 6px 0}
 #keep{width:auto;margin:0 6px 0 0}
 #clearShelf{width:auto;margin-left:10px;background:transparent;color:#176b52;font-size:13px;padding:10px}
+#resume{display:block;padding:10px 4px;color:#176b52;font-size:14px;line-height:1.6}
+#resume[hidden],#book [hidden]{display:none}
+html:has(#book[open]){overflow:hidden}
+#book{--paper:#faf7ee;--ink:#2c352e;--dim:#686e63;--line:#deded0;--accent:#136247;--size:20px;
+  padding:0;margin:0;border:0;color:var(--ink);background:var(--paper);width:100%;height:100%;max-width:none;max-height:none;
+  font-family:-apple-system,BlinkMacSystemFont,sans-serif;overscroll-behavior:contain}
+#book[open]{display:flex;flex-direction:column}
+#book.dark{--paper:#18201e;--ink:#d2d7ce;--dim:#9daca4;--line:#34433c;--accent:#91d6af;color-scheme:dark}
+#book button,#book a{font:inherit;font-size:14px;min-height:44px;width:auto;color:var(--accent);padding:10px 9px;background:none;flex:none}
+#book button:disabled{opacity:.4}
+#book .bar{display:flex;align-items:center;justify-content:space-between;gap:2px;padding:0 max(7px,env(safe-area-inset-left));border-bottom:1px solid var(--line)}
+#book .top{padding-top:env(safe-area-inset-top)}
+#book .bottom{border-top:1px solid var(--line);border-bottom:0;padding-bottom:env(safe-area-inset-bottom)}
+#bookTitle{font-size:14px;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;text-align:center}
+#paper,#contents{flex:1;overflow:auto;overscroll-behavior:contain;min-height:0;scrollbar-width:thin;overflow-anchor:none}
+#sheet{max-width:730px;margin:auto;padding:24px clamp(20px,5vw,40px) 50px;overflow-wrap:anywhere}
+#byline,#rMessage,#counter{font-size:13px;line-height:1.7;color:var(--dim)}
+#chapterName{font-size:1.34em;line-height:1.55;margin:14px 0 26px}
+#prose{font-family:"Songti SC","Noto Serif SC",serif;font-size:var(--size);line-height:1.94;letter-spacing:.035em}
+#prose p{text-indent:2em;margin:.75em 0}
+#book #nextEnd,#book #retryRead{border:1px solid var(--line);width:100%;margin-top:16px}
+#book #original{display:inline-block;padding-left:0}
+#book #contents button{display:block;text-align:left;width:100%;font-size:15px;border-bottom:1px solid var(--line);border-radius:0;padding:14px 18px;color:var(--ink);line-height:1.6}
+#book #contents [aria-current=true]{color:var(--accent);font-weight:700;background:#67a58022}
+#book #contents .locked{color:var(--dim)}
+#book #contents input{position:sticky;top:0;background:var(--paper);color:var(--ink);border:0;border-bottom:1px solid var(--line);margin:0;border-radius:0;padding:14px 18px}
+#tracker{height:2px;background:var(--line)}#tracker i{display:block;height:100%;width:0;background:var(--accent)}
+@media(max-width:360px){#book .bottom button{font-size:13px;padding:8px 6px}}
 </style>
 </head>
 <body>
@@ -77,14 +105,47 @@ summary{padding:9px 0;color:#176b52;cursor:pointer}
 <div id="hint" hidden>可搜简繁体中文书名，如《西游记》。iPhone 下载 EPUB 后，可在“文件”中打开并分享至“图书”。</div>
 <button id="go" type="button">搜索</button>
 </div>
+<a id="resume" hidden></a>
 <div id="status" aria-live="polite">输入书名开始搜索。</div>
 <div id="progress" class="progress"><span></span></div>
 
 <details id="shelf" hidden><summary id="savedTitle"></summary><div id="shelfList"></div></details>
 <div id="results"><div class="empty">等待搜索</div></div>
-<div class="meta"><label><input type="checkbox" id="keep" checked>本机保留最近 100 本精确匹配的网文书目</label><button id="clearShelf" type="button">清空书目</button><div id="saveNote">仅在此浏览器保存书名、作者、来源链接和日期，不保存正文。</div></div>
-<small>下载收录古腾堡计划中文文本，含分卷。请按所在地版权规定使用。点书名查看作品页，绿色阅读按钮可打开原站章节或目录。试读范围与登录要求以原站为准。</small>
+<div class="meta"><label><input type="checkbox" id="keep" checked>本机保留最近 100 本精确匹配的网文书目</label><button id="clearShelf" type="button">清空书目和进度</button><div id="saveNote">仅在此浏览器保存书名、作者、来源链接和日期，不保存正文。</div></div>
+<small>下载收录古腾堡计划中文文本，含分卷。请按所在地版权规定使用。点“站内阅读”直接查看公开正文，进度保存在本机。试读范围与登录要求以原站为准。</small>
 </main>
+<dialog id="book" aria-labelledby="bookTitle">
+  <div class="bar top">
+    <button id="exitBook" type="button">‹ 返回</button>
+    <b id="bookTitle">拾书阅读</b>
+    <button id="showToc" type="button" aria-expanded="false">目录</button>
+  </div>
+  <div id="tracker"><i></i></div>
+  <section id="contents" hidden>
+    <div class="bar"><span id="counter"></span><button id="refreshToc">刷新目录</button></div>
+    <input id="findChapter" type="search" placeholder="搜索章名或输入章节序号" aria-label="搜索章节">
+    <div id="chapters"></div>
+  </section>
+  <section id="paper" tabindex="0">
+    <div id="sheet">
+      <div id="byline"></div><h2 id="chapterName"></h2>
+      <div id="rMessage" role="status"></div>
+      <div id="prose"></div>
+      <button id="retryRead" hidden>重试</button>
+      <a id="original" target="_blank" rel="noopener noreferrer" hidden>查看原站 ↗</a>
+      <button id="nextEnd" hidden>下一章</button>
+    </div>
+  </section>
+  <div class="bar bottom">
+    <button id="prevRead">上一章</button>
+    <button id="less" aria-label="缩小字号">字−</button>
+    <button id="theme">夜间</button>
+    <button id="moreSize" aria-label="放大字号">字＋</button>
+    <button id="nextRead">下一章</button>
+  </div>
+</dialog>
+<script src="/static/reader.js?v=7" defer></script>
+
 <script>
 (function(){
 var category="all";
@@ -194,7 +255,7 @@ function remember(q,items){
 }
 keep.onchange=saveShelf;
 document.getElementById("clearShelf").onclick=function(){
-  saved=[];saveShelf();showShelf(queryInput.value);
+  saved=[];saveShelf();showShelf(queryInput.value);window.dispatchEvent(new Event("clearReading"));
   document.getElementById("saveNote").textContent="本机旧书目已清空。";
 };
 showShelf("");
@@ -232,6 +293,14 @@ function render(items){
     card.appendChild(source);card.appendChild(title);
     if(author.textContent)card.appendChild(author);
     if(desc.textContent)card.appendChild(desc);
+    var inside=(item.links||[]).filter(function(l){return !!l.reader;});
+    if(inside.length){
+      var local=document.createElement("a");
+      local.href="#read/"+inside[0].reader;
+      local.className="download";
+      local.textContent="站内阅读";
+      card.appendChild(local);
+    }
     (item.files||[]).forEach(function(file){
       if(!/^\/download\/\d+\/(epub|txt)$/.test(file.path))return;
       var a=document.createElement("a");
@@ -244,7 +313,7 @@ function render(items){
     if(readers.length){
       var first=readers[0];
       addLink(card,first.source+" · "+first.read.label,first.read.href);
-      card.lastElementChild.className="download";
+      if(!inside.length)card.lastElementChild.className="download";
       if(first.catalog)addLink(card,"章节目录",first.catalog);
     }
     var other=(item.links||[]).filter(function(l){
@@ -259,6 +328,12 @@ function render(items){
       caption.textContent="备用来源（"+other.length+"）";
       alt.appendChild(caption);
       other.forEach(function(l){
+        if(l.reader&&l!==inside[0]){
+          var local=document.createElement("a");
+          local.href="#read/"+l.reader;
+          local.textContent=l.source+" · 站内阅读";
+          alt.appendChild(local);
+        }
         if(l.read){
           addLink(alt,l.source+" · "+l.read.label,l.read.href);
           if(l.catalog)addLink(alt,"章节目录",l.catalog);
