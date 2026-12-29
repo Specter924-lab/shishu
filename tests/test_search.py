@@ -312,6 +312,16 @@ class AlternateTests(unittest.TestCase):
         self.other["entries"][1]["locked"]=True
         self.assertIsNone(equivalent_entry(self.book,"7",self.other))
 
+    def test_alternate_distinguishes_external_page_from_readable_text(self):
+        import main,reader
+        from unittest.mock import patch
+        with patch.object(reader,"catalog_for",return_value=self.book), \
+             patch.object(main,"other_editions",return_value=[("qq","123")]), \
+             patch.object(main,"resolve_edition",return_value={"source":"QQ阅读","url":"https://book.qq.com/book-read/123/12","paragraphs":[]}):
+            doc=main.alternate("qidian","1","7",main.Response())
+            self.assertEqual(doc["paragraphs"],[])
+            self.assertEqual(doc["links"][0]["source"],"QQ阅读")
+
     def test_only_load_verified_public_match(self):
         import main,reader
         from unittest.mock import patch
