@@ -75,12 +75,22 @@ class DirectSourceTests(unittest.TestCase):
     def test_isbn_excludes_web_and_novels(self):
         import main
         from unittest.mock import patch
-        with patch.object(main, "search_books", return_value=([], [])) as books, \
+        with patch.object(main, "search_books", return_value=[("test", list)]) as books, \
              patch.object(main, "search_novels") as novels, patch.object(main, "search_netdisk") as pan:
             main.search(main.SearchRequest(query="978-7-04-061053-6"))
             books.assert_called_once_with("9787040610536")
             novels.assert_not_called()
             pan.assert_not_called()
+
+    def test_stream_groups_exact_match_before_related_titles(self):
+        import main
+        from unittest.mock import patch
+        rows = [make_result("甲", "活着之上", "https://example.org/1"),
+                make_result("乙", "活着", "https://example.org/2")]
+        with patch.object(main, "search_books", return_value=[("test", list, rows), ("other", list)]):
+            events = list(main.snapshots(main.SearchRequest(query="活着", category="books")))
+        self.assertEqual([r["done"] for r in events], [1, 2])
+        self.assertEqual([r["exact"] for r in events[-1]["results"]], [True, False])
 
     def test_qidian_author_and_url(self):
         import main
