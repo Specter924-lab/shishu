@@ -30,7 +30,10 @@ from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from reader import reader_key, router
+
 app = FastAPI(title="拾书")
+app.include_router(router)
 app.mount("/static", StaticFiles(directory="static"), name="static")
 
 TIMEOUT = (2, 3)
@@ -253,6 +256,9 @@ def merge_results(results, category):
         if url not in [link["url"] for link in card["links"]]:
             link = {"source": row["source"], "url": url, "kind": kind, "record": bool(row.get("record"))}
             if not link["record"]:
+                key = reader_key(url)
+                if key:
+                    link["reader"] = key
                 action = reading_action(url)
                 if action:
                     link["read"] = action
@@ -704,7 +710,7 @@ def home():
 
 @app.get("/health")
 def health():
-    return {"ok": True, "app": "shishu-search-v6"}
+    return {"ok": True, "app": "shishu-search-v7"}
 
 def snapshots(req: SearchRequest):
     query = unicodedata.normalize("NFKC", req.query).strip().strip("《》").strip()
