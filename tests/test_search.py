@@ -186,5 +186,38 @@ class BackupTests(unittest.TestCase):
         self.assertTrue(rows[0]["record"])
 
 
+class ReadingTests(unittest.TestCase):
+    def test_first_chapter_targets(self):
+        import main
+        self.assertEqual(main.reading_action("https://m.qidian.com/book/123/")["href"],
+                         "https://m.qidian.com/chapter/123/0/")
+        self.assertIsNone(main.reading_action("https://m.qidian.com.example.com/book/123/"))
+
+    def test_trial_cannot_redirect_to_another_book(self):
+        import main
+        from unittest.mock import patch
+        with patch.object(main.requests, "get") as get:
+            get.return_value.status_code=200
+            get.return_value.content=b'data-firstchapterjumpurl="/chapter/987/654"'
+            for book, path in [("987","chapter/987/654"),("123","book/123")]:
+                self.assertEqual(main.read_first("hongxiu",book).headers["location"],
+                                 "https://www.hongxiu.com/"+path)
+
+    def test_no_40_title_cutoff(self):
+        rows=[make_result("书站","书名"+str(n),"https://example.com/"+str(n)) for n in range(51)]
+        self.assertEqual(len(merge_results(rows,"books")),51)
+
+    def test_traditional_and_simplified(self):
+        import main
+        self.assertEqual(main.match("詭秘之主","诡秘之主"),1)
+
+    def test_wikisource_skips_chapter_noise(self):
+        import main
+        from unittest.mock import patch
+        data={"pages":[{"key":t,"title":t} for t in ["吶喊","吶喊/序","吶喊者"]]}
+        with patch.object(main,"get_json",return_value=data):
+            self.assertEqual([r["title"] for r in main.wikisource("呐喊")],["呐喊"])
+
+
 if __name__ == "__main__":
     unittest.main()
