@@ -50,7 +50,8 @@ def get_json(url, params=None):
     return response.json()
 
 def clean_isbn(value):
-    return re.sub(r"[^0-9Xx]", "", value or "").upper()
+    value = re.sub(r"(?i)ISBN(?:-1[03])?\s*[:：]?", "", value or "")
+    return re.sub(r"[^0-9Xx]", "", value).upper()
 
 def is_isbn(value):
     code = clean_isbn(value)
@@ -170,12 +171,14 @@ def search_books_isbn(isbn):
 
 def search_google_books_title(query):
     data = get_json("https://www.googleapis.com/books/v1/volumes",
-                    {"q": "intitle:" + query, "maxResults": 20, "printType": "books"})
+                    {"q": query, "maxResults": 30, "printType": "books", "orderBy": "relevance"})
     out = []
     for item in data.get("items", []):
         info = item.get("volumeInfo", {})
         title = info.get("title", "")
-        score = relevance(query, title)
+        title_score = relevance(query, title)
+        author_score = max((relevance(query, name) for name in info.get("authors", [])), default=0.0)
+        score = max(title_score, author_score * 0.92)
         if score < 0.48:
             continue
         out.append(make_result("Google Books", title,
@@ -185,11 +188,13 @@ def search_google_books_title(query):
 
 def search_open_library_title(query):
     data = get_json("https://openlibrary.org/search.json",
-                    {"title": query, "limit": 30, "fields": "title,author_name,key,first_publish_year"})
+                    {"q": query, "limit": 40, "fields": "title,author_name,key,first_publish_year"})
     out = []
     for item in data.get("docs", []):
         title = item.get("title", "")
-        score = relevance(query, title)
+        title_score = relevance(query, title)
+        author_score = max((relevance(query, name) for name in item.get("author_name", [])), default=0.0)
+        score = max(title_score, author_score * 0.92)
         if score < 0.48:
             continue
         key = item.get("key", "")
@@ -351,7 +356,7 @@ def search(req: SearchRequest):
 
     category = req.category if req.category in ("all", "books", "novels", "netdisk") else "all"
     platform = req.platform if req.platform in ("all", "ciweimao", "qidian") else "all"
-    if category == "books" and re.search(r"\d{13}|\d{9}[0-9Xx]", query) and not is_isbn(query):
+    if category == "books" and len(clean_isbn(query)) in (10, 13) and not is_isbn(query):
         return {"count": 0, "results": [], "errors": ["ISBN 校验未通过，请检查号码后重试"]}
 
     categories = ("books", "novels", "netdisk") if category == "all" else (category,)
