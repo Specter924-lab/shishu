@@ -1,9 +1,12 @@
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from html import unescape
+from urllib.parse import quote, parse_qsl, urlencode
+import base64
+from concurrent.futures import ThreadPoolExecutor
 from difflib import SequenceMatcher
 from html.parser import HTMLParser
 import re
 import unicodedata
-from urllib.parse import urlparse, parse_qs, unquote, urlunparse
+from urllib.parse import urlparse, parse_qs, urlunparse
 
 import requests
 from fastapi import FastAPI
@@ -14,7 +17,7 @@ from pydantic import BaseModel
 app = FastAPI(title="拾书")
 app.mount("/static", StaticFiles(directory="static"), name="static")
 
-TIMEOUT = (3, 6)
+TIMEOUT = (2, 3)
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (compatible; Shishu/2.0; +https://github.com/Specter924-lab/shishu)",
     "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.5"
@@ -23,13 +26,6 @@ PAN_HOSTS = (
     "pan.baidu.com", "aliyundrive.com", "alipan.com", "pan.quark.cn",
     "cloud.189.cn", "123pan.com", "pan.xunlei.com", "drive.google.com",
     "1drv.ms", "onedrive.live.com"
-)
-NOVEL_HOSTS = ("qidian.com", "ciweimao.com")
-BOOK_HOSTS = (
-    "book.douban.com", "douban.com", "nlc.cn", "国家图书馆.cn",
-    "books.com.tw", "dangdang.com", "jd.com", "amazon.cn",
-    "bookschina.com", "cnpub.com.cn", "zhonghuashuju.com.cn",
-    "reader.dangdang.com", "weread.qq.com"
 )
 
 class SearchRequest(BaseModel):
@@ -95,35 +91,37 @@ def canonical_url(url):
         return ""
     host = parsed.hostname.lower()
     path = re.sub(r"/+$", "", parsed.path) or "/"
-    return urlunparse((parsed.scheme, host, path, "", "", ""))
+    params = [(k,v) for k,v in parse_qsl(parsed.query, keep_blank_values=True)
+              if not k.lower().startswith("utm_") and k.lower() not in ("from", "spm", "gclid")]
+    fragment = "" if parsed.fragment == "top" else parsed.fragment
+    if host_matches(host, ("qidian.com", "douban.com")):
+        path = path.rstrip("/") + "/"
+    return urlunparse((parsed.scheme, host, path, "", urlencode(params), fragment))
+
 
 def merge_results(results, category):
-    ordered = sorted(results, key=lambda x: x.get("_score", 0), reverse=True)
-    merged, by_key = [], {}
-    for item in ordered:
-        url = canonical_url(item.get("url", ""))
+    groups, urls = {}, {}
+    for row in sorted(results, key=lambda r: -r.get("_score", 0)):
+        url = canonical_url(row["url"])
         if not url:
             continue
-        title_key = normalize_text(item.get("title", ""))
-        author_key = normalize_text(" ".join(item.get("authors", [])))
-        key = (title_key, author_key) if category == "books" else title_key
-        if not title_key:
-            key = ("url", url)
-        if key not in by_key:
-            item["url"] = url
-            item["sources"] = [item["source"]]
-            by_key[key] = item
-            merged.append(item)
-        else:
-            current = by_key[key]
-            if item["source"] not in current["sources"]:
-                current["sources"].append(item["source"])
-            if item.get("description") and item["description"] not in current.get("description", ""):
-                current["description"] = (current.get("description", "") + " " + item["description"]).strip()
-    for item in merged:
-        item["source"] = " / ".join(item.pop("sources", [item["source"]]))
-        item.pop("_score", None)
-    return merged[:40]
+        kind = row.get("_kind", category)
+        key = urls.setdefault(url, (kind, normalize_text(row["title"]),
+                                    normalize_text(" ".join(row["authors"]))))
+        if key not in groups:
+            groups[key] = {**row, "url": url, "links": []}
+        card = groups[key]
+        if url not in [link["url"] for link in card["links"]]:
+            card["links"].append({"source": row["source"], "url": url})
+        if row["source"] not in card["source"].split(" / "):
+            card["source"] += " / " + row["source"]
+        if not card["description"]:
+            card["description"] = row["description"]
+    for card in groups.values():
+        card.pop("_score", None)
+        card.pop("_kind", None)
+    return list(groups.values())[:40]
+
 
 def google_book_isbns(info):
     return {
@@ -176,10 +174,8 @@ def search_google_books_title(query):
     for item in data.get("items", []):
         info = item.get("volumeInfo", {})
         title = info.get("title", "")
-        title_score = relevance(query, title)
-        author_score = max((relevance(query, name) for name in info.get("authors", [])), default=0.0)
-        score = max(title_score, author_score * 0.92)
-        if score < 0.48:
+        score = match(query, title, info.get("authors", []))
+        if not score:
             continue
         out.append(make_result("Google Books", title,
             info.get("previewLink") or info.get("infoLink"),
@@ -192,10 +188,8 @@ def search_open_library_title(query):
     out = []
     for item in data.get("docs", []):
         title = item.get("title", "")
-        title_score = relevance(query, title)
-        author_score = max((relevance(query, name) for name in item.get("author_name", [])), default=0.0)
-        score = max(title_score, author_score * 0.92)
-        if score < 0.48:
+        score = match(query, title, item.get("author_name", []))
+        if not score:
             continue
         key = item.get("key", "")
         year = item.get("first_publish_year")
@@ -234,10 +228,15 @@ def unwrap_url(url):
     if url.startswith("//"):
         url = "https:" + url
     parsed = urlparse(url)
-    if "duckduckgo.com" in parsed.netloc:
-        target = parse_qs(parsed.query).get("uddg", [""])[0]
-        if target:
-            return unquote(target)
+    if host_matches(parsed.hostname, ("bing.com",)) and parsed.path == "/ck/a":
+        token = parse_qs(parsed.query).get("u", [""])[0]
+        if token.startswith("a1"):
+            try:
+                return base64.urlsafe_b64decode(token[2:] + "===").decode()
+            except ValueError:
+                return ""
+    if host_matches(parsed.hostname, ("duckduckgo.com",)):
+        return parse_qs(parsed.query).get("uddg", [url])[0]
     return url
 
 def search_engine(engine, query):
@@ -253,89 +252,148 @@ def search_engine(engine, query):
     return [(engine, row["title"].strip(), unwrap_url(row["url"]))
             for row in parser.items[:10]]
 
-def build_queries(query, category, platform):
-    if category == "novels":
-        queries = []
-        if platform in ("all", "ciweimao"):
-            queries.extend([
-                f'site:ciweimao.com "{query}"',
-                f'site:ciweimao.com "{query}" 小说',
-            ])
-        if platform in ("all", "qidian"):
-            queries.extend([
-                f'site:qidian.com "{query}"',
-                f'site:book.qidian.com "{query}"',
-            ])
-        return list(dict.fromkeys(queries))
+def match(query, title, authors=()):
+    q, t = normalize_text(query), normalize_text(title)
+    if not q or not t:
+        return 0
+    if q == t:
+        return 1
+    if q in t and len(q) >= 2:
+        return (0.83 if t.startswith(q) else 0.68) + 0.13 * len(q)/len(t)
+    if any(q == normalize_text(a) for a in authors):
+        return 0.8
+    return 0
 
-    if category == "netdisk":
-        names = {
-            "ciweimao": '("刺猬猫" OR "欢乐书客")',
-            "qidian": '("起点中文网" OR "起点")',
-            "all": '("刺猬猫" OR "欢乐书客" OR "起点中文网" OR "起点")'
-        }
-        focus = names.get(platform, names["all"])
-        pans = '("pan.baidu.com" OR "aliyundrive.com" OR "alipan.com" OR "pan.quark.cn" OR "cloud.189.cn" OR "123pan.com" OR "pan.xunlei.com")'
-        return [f'"{query}" {focus} {pans}', f'"{query}" {focus} 网盘 分享']
 
-    return [f'"{query}" 图书', f'"{query}" 出版社 ISBN',
-            f'site:book.douban.com "{query}"', f'site:nlc.cn "{query}" 图书']
+def fetch_html(url):
+    response = requests.get(url, headers=HEADERS, timeout=TIMEOUT)
+    response.raise_for_status()
+    if response.status_code != 200:
+        raise ValueError("incomplete response")
+    return response.content.decode('utf-8', 'replace')
 
-def search_web(query, category, platform):
-    queries = build_queries(query, category, platform)
-    domains = NOVEL_HOSTS if category == "novels" else PAN_HOSTS if category == "netdisk" else BOOK_HOSTS
-    results, errors, jobs = [], [], []
-    with ThreadPoolExecutor(max_workers=8) as pool:
-        for search_query in queries:
-            for engine in ("DuckDuckGo", "Bing"):
-                jobs.append((pool.submit(search_engine, engine, search_query), engine))
-        for future, engine in jobs:
-            try:
-                for eng, title, url in future.result():
-                    host = (urlparse(url).hostname or "").lower()
-                    if not host_matches(host, domains):
-                        continue
-                    score = relevance(query, title)
-                    threshold = 0.38 if category == "netdisk" else 0.46
-                    if score < threshold:
-                        continue
-                    label = {"novels": "起点 / 刺猬猫网页",
-                             "netdisk": "公开网盘候选",
-                             "books": "出版图书相关网页"}[category]
-                    results.append(make_result(label, title, url,
-                        "检索来源：" + eng, [], score))
-            except Exception:
-                errors.append(engine + "暂不可用")
-    return results, list(dict.fromkeys(errors))
 
-def search_books(query):
+def douban(query):
     if is_isbn(query):
-        return search_books_isbn(clean_isbn(query))
-    tasks = []
+        code = clean_isbn(query)
+        html = fetch_html("https://book.douban.com/isbn/" + code + "/")
+        meta = dict(re.findall(r'<meta property="([^"]+)" content="([^"]*)"', html))
+        url = meta.get("og:url", "")
+        if not re.fullmatch(r'https://book\.douban\.com/subject/\d+/?', url):
+            raise ValueError("no book metadata")
+        if clean_isbn(meta.get("book:isbn")) != code or not meta.get("og:title"):
+            return []
+        return [make_result("豆瓣读书", unescape(meta["og:title"]), url,
+                            "ISBN " + code, [meta.get("book:author", "")], 1.1)]
+    rows = get_json("https://book.douban.com/j/subject_suggest", {"q": query})
+    out = []
+    for row in rows:
+        title, author = row.get("title"), row.get("author_name") or ""
+        score = match(query, title, [author])
+        if row.get("type") == "b" and str(row.get("id")).isdigit() and score:
+            out.append(make_result("豆瓣读书", title,
+                f"https://book.douban.com/subject/{row['id']}/",
+                str(row.get("year") or ""), [author], score))
+    return out
+
+
+def weread(query, category):
+    data = get_json("https://weread.qq.com/web/search/global", {"keyword": query})
+    out = []
+    for row in data["books"]:
+        info = row["bookInfo"]
+        if info.get("ispub") != (1 if category == "books" else 2):
+            continue
+        url = info.get("readerLink") or ""
+        title = re.sub(r'（同名[^）]*原著）$', '', info.get("title", ""))
+        author = info.get("author") or ""
+        score = match(query, title, [author])
+        if score and re.fullmatch(r'https://weread\.qq\.com/web/reader/\w+', url):
+            out.append(make_result("微信读书", title, url,
+                info.get("publisher") or (info.get("intro") or "")[:110], [author], score + .02))
+    return out
+
+
+def novels(query, platform):
+    q = quote(query, safe="")
+    if platform == "qidian":
+        html = fetch_html("https://m.qidian.com/search?kw=" + q)
+        rows = re.findall(r'href="(?:https:)?//m\.qidian\.com/(?:chapter|book)/(\d+)/[^"]*"[^>]*title="([^"]+?)在线阅读"((?:(?!</a>).)*?)</a>', html, re.S)
+        author_pattern = r'searchBookAuthor[^>]*>(.*?)</p>'
+        source, base = "起点中文网", "https://m.qidian.com/book/"
+    else:
+        html = fetch_html("https://www.ciweimao.com/get-search-book-list/0-0-0-0-0-0/全部/" + q + "/1")
+        rows = re.findall(r'<p class="tit"><a href="https://www\.ciweimao\.com/book/(\d+)"[^>]*title="([^"]+)"(.*?)</p>\s*(<p>小说作者：.*?</p>)', html, re.S)
+        rows = [(i,t,a) for i,t,_,a in rows]
+        author_pattern = r'<a[^>]*>(.*?)</a>'
+        source, base = "刺猬猫", "https://www.ciweimao.com/book/"
+    if not rows and "<title>" not in html:
+        raise ValueError("missing results page")
+    out = []
+    for bid, title, block in rows:
+        author = re.search(author_pattern, block, re.S)
+        authors = [unescape(re.sub("<[^>]+>", "", author[1])).strip()] if author else []
+        title = unescape(title)
+        score = match(query, title, authors)
+        if score:
+            out.append(make_result(source, title, base + bid + ("/" if platform == "qidian" else ""), "", authors, score + .05))
+    return out
+
+
+def run_sources(jobs):
     results, errors = [], []
-    with ThreadPoolExecutor(max_workers=3) as pool:
-        tasks = [
-            pool.submit(search_google_books_title, query),
-            pool.submit(search_open_library_title, query),
-            pool.submit(search_web, query, "books", "all")
-        ]
-        for index, future in enumerate(tasks):
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        pending = [(name, pool.submit(fn, *args)) for name, fn, *args in jobs]
+        for name, future in pending:
             try:
                 value = future.result()
-                if index == 2:
-                    results.extend(value[0])
-                    errors.extend(value[1])
-                else:
-                    results.extend(value)
+                if isinstance(value, tuple):
+                    value, warnings = value
+                    errors.extend(warnings)
+                results.extend(value)
             except Exception:
-                errors.append(("Google Books", "Open Library", "网页搜索")[index] + "暂不可用")
+                errors.append(name + "暂不可用")
     return results, errors
 
+
+def search_books(query):
+    jobs = [("豆瓣读书", douban, query)]
+    if is_isbn(query):
+        jobs.append(("ISBN", search_books_isbn, clean_isbn(query)))
+    else:
+        jobs.extend([("微信读书", weread, query, "books"),
+                     ("Google Books", search_google_books_title, query),
+                     ("Open Library", search_open_library_title, query)])
+    return run_sources(jobs)
+
+
 def search_novels(query, platform):
-    return search_web(query, "novels", platform)
+    jobs = [(label, novels, query, key) for key,label in
+            [("qidian", "起点"), ("ciweimao", "刺猬猫")] if platform in ("all", key)]
+    if platform == "all":
+        jobs.append(("微信读书", weread, query, "novels"))
+    return run_sources(jobs)
+
 
 def search_netdisk(query, platform):
-    return search_web(query, "netdisk", platform)
+    focus = {"all": "", "qidian": " 起点", "ciweimao": " 刺猬猫"}[platform]
+    terms = [f'site:{host} "{query}"{focus}' for host in ("pan.baidu.com", "pan.quark.cn", "alipan.com")]
+    terms.append(f'"{query}"{focus} 网盘 分享')
+    def candidates(engine, term):
+        out = []
+        for _, title, url in search_engine(engine, term):
+            parsed = urlparse(url)
+            if not host_matches(parsed.hostname, PAN_HOSTS) or not re.search(
+                    r'/(s|share|t|file|folders|drive/folders)/[^/]+', parsed.path):
+                continue
+            title = re.split(r'\s*[-_|]\s*(?:百度网盘|夸克网盘|阿里云盘)', title)[0]
+            score = match(query, title)
+            if score:
+                out.append(make_result("公开分享 · " + parsed.hostname, title, url, score=score))
+        return out
+    return run_sources([(engine, candidates, engine, term)
+                        for term in terms for engine in ("DuckDuckGo","Bing")])
+
 
 @app.get("/", response_class=HTMLResponse)
 def home():
@@ -344,11 +402,11 @@ def home():
 
 @app.get("/health")
 def health():
-    return {"ok": True, "app": "shishu-search-v2"}
+    return {"ok": True, "app": "shishu-search-v3"}
 
 @app.post("/api/search")
 def search(req: SearchRequest):
-    query = req.query.strip()
+    query = unicodedata.normalize("NFKC", req.query).strip().strip("《》").strip()
     if not query:
         return {"count": 0, "results": [], "errors": ["请输入书名或作者"]}
     if len(query) > 100:
@@ -356,6 +414,9 @@ def search(req: SearchRequest):
 
     category = req.category if req.category in ("all", "books", "novels", "netdisk") else "all"
     platform = req.platform if req.platform in ("all", "ciweimao", "qidian") else "all"
+    if category in ("all", "books") and re.fullmatch(r"(?i)(?:ISBN(?:-1[03])?[: ]*)?[0-9Xx —–-]+", query) and len(clean_isbn(query)) in (10, 13):
+        category = "books"
+        query = clean_isbn(query)
     if category == "books" and len(clean_isbn(query)) in (10, 13) and not is_isbn(query):
         return {"count": 0, "results": [], "errors": ["ISBN 校验未通过，请检查号码后重试"]}
 
@@ -370,10 +431,10 @@ def search(req: SearchRequest):
             else:
                 tasks.append(pool.submit(search_netdisk, query, platform))
 
-        for future in as_completed(tasks):
+        for kind, future in zip(categories, tasks):
             try:
                 value = future.result()
-                results.extend(value[0])
+                results.extend(dict(r, _kind=kind) for r in value[0])
                 errors.extend(value[1])
             except Exception:
                 errors.append("数据源暂不可用")
