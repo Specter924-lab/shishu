@@ -481,7 +481,7 @@ def novels(query, platform):
         rows = [(i,t,a) for i,t,_,a in rows]
         author_pattern = r'<a[^>]*>(.*?)</a>'
         source, base = "刺猬猫", "https://www.ciweimao.com/book/"
-    if not rows and "<title>" not in html:
+    if not rows and ("<title>" not in html or (platform == "qidian" and "起点中文网" not in html)):
         raise ValueError("missing results page")
     out = []
     for bid, title, block in rows:
@@ -620,8 +620,25 @@ EXTRA = {"qq": ("QQ阅读", "book.qq.com"),
 def extra_novels(query, key):
     label, host = EXTRA[key]
     root = "https://" + host
-    suffix = "/book-search/" if key == "qq" else "/search?kw="
-    page = fetch_html(root + suffix + quote(query, safe=""))
+    q = quote(query, safe="")
+    if key == "qq":
+        try:
+            page = fetch_html(root + "/book-search/" + q)
+        except requests.HTTPError as exc:
+            res = exc.response
+            if res is not None and res.status_code == 404:
+                message = res.content.decode("utf-8", "replace")
+                if "暂无结果，换个词试试" in message or "不在关键词库中" in message:
+                    return []
+            raise
+    else:
+        # Mobile search accepts free text even when the desktop keyword page is missing.
+        try:
+            page = fetch_html("https://m." + host[4:] + "/search?kw=" + q)
+            if 'class="book-layout"' not in page and '<h4><a href="/book/' not in page:
+                raise ValueError("unrecognized mobile layout")
+        except (requests.RequestException, ValueError):
+            page = fetch_html(root + "/search?kw=" + q)
     if not re.search(r"<title>[^<]*(QQ阅读|红袖|小说阅读网)", page):
         raise ValueError("Unexpected search response")
     out = []
@@ -629,10 +646,22 @@ def extra_novels(query, key):
         chunks = re.split(r'<a title="([^"]+)" href="//book\.qq\.com(/book-detail/\d+)"', page)
         records = zip(chunks[1::3], chunks[2::3], chunks[3::3])
         author_re = r'<a href="//book\.qq\.com/book-writer/[^"]*"[^>]*>(.*?)</a>'
+    elif 'class="book-layout"' in page:
+        chunks = re.split(r'<a href="(/book/\d+)" class="book-layout"[^>]*>', page)
+        records = []
+        for path, block in zip(chunks[1::2], chunks[2::2]):
+            block = block.split("</a>", 1)[0]
+            name = re.search(r'<h4 class="book-title">(.*?)</h4>', block, re.S)
+            if name:
+                records.append((name[1], path, block))
+        author_re = r'<span class="book-author[^"]*">(.*?)</span>'
     else:
         chunks = re.split(r'<h4>\s*<a href="(/book/\d+)"[^>]*>(.*?)</a>\s*</h4>', page, flags=re.S)
         records = zip(chunks[2::3], chunks[1::3], chunks[3::3])
         author_re = r'<a [^>]*class="name[^"]*"[^>]*>(.*?)</a>'
+    records = list(records)
+    if not records and not re.search(r"暂无结果|没有找到相关|没有搜到相关", page):
+        raise ValueError("Unrecognized search results")
     for raw, path, block in records:
         title = unescape(re.sub(r"<[^>]+>", "", raw)).strip()
         author = re.search(author_re, block, re.S)
@@ -712,7 +741,7 @@ def home():
 
 @app.get("/health")
 def health():
-    return {"ok": True, "app": "shishu-search-v8.1"}
+    return {"ok": True, "app": "shishu-search-v9"}
 
 def snapshots(req: SearchRequest):
     query = unicodedata.normalize("NFKC", req.query).strip().strip("《》").strip()
@@ -812,7 +841,7 @@ def chapter_caption(label):
     return normalize_text(label)
 
 
-def equivalent_entry(primary, cid, other):
+def equivalent_entry(primary, cid, other, include_locked=False):
     for field in ("title", "author"):
         wanted = normalize_text(primary.get(field, ""))
         if not wanted or wanted != normalize_text(other.get(field, "")):
@@ -829,7 +858,7 @@ def equivalent_entry(primary, cid, other):
     if a.count(target) != 1 or b.count(target) != 1:
         return None
     idx = b.index(target)
-    if dst[idx]["locked"]:
+    if dst[idx]["locked"] and not include_locked:
         return None
     same = normalize_text(src[pos]["name"]) == normalize_text(dst[idx]["name"])
     context = any(0 <= pos+d < len(a) and 0 <= idx+d < len(b)
@@ -838,10 +867,12 @@ def equivalent_entry(primary, cid, other):
         return dst[idx]
 
 
-def alternate_candidate(source, cid, site, bid):
+def alternate_candidate(source, cid, site, bid, audit=None):
     other = reader.catalog_for(site, bid)
-    row = equivalent_entry(source, cid, other)
-    if not row:
+    row = equivalent_entry(source, cid, other, include_locked=True)
+    if not row or row["locked"]:
+        if audit is not None:
+            audit["status"] = "同章也锁定" if row else "未确认同书同章"
         return None
     doc = reader.chapter(site, bid, row["id"], Response())
     if doc["locked"]:
@@ -850,42 +881,76 @@ def alternate_candidate(source, cid, site, bid):
 
 
 def other_editions(source, site):
-    # Reuse loaded public catalogs first. Never accept a user-supplied URL.
-    title = source["title"]
-    author = normalize_text(source["author"])
-    wanted = normalize_text(title)
-    for (key, bid), cached in reader.recent_catalogs():
-        if key != site and normalize_text(cached["title"]) == wanted and normalize_text(cached["author"]) == author:
-            yield key, bid
     for key in reader.SITES:
-        if key == site:
-            continue
-        fn = novels if key in ("ciweimao","qidian") else extra_novels
-        yield key, (fn, title, key)
+        if key != site:
+            fn = novels if key in ("ciweimao", "qidian") else extra_novels
+            yield key, fn
 
 
-def resolve_edition(source, cid, site, candidate):
-    if isinstance(candidate, str):
-        return alternate_candidate(source, cid, site, candidate)
-    fn, title, key = candidate
-    try:
-        results = fn(title, key)
-    except requests.HTTPError as error:
-        parts = re.split(r"[，,。！!？?、：:;；\s]+", title)
-        if error.response is None or error.response.status_code != 404 or len(parts) < 2:
-            raise
-        results = fn(max(parts, key=len), key)
-    for row in results:
-        if normalize_text(row["title"]) != normalize_text(title):
-            continue
-        if row["authors"] and not any(normalize_text(a)==normalize_text(source["author"]) for a in row["authors"]):
-            continue
-        rid = reader_key(row["url"])
-        if rid and rid.startswith(site + "/"):
-            doc = alternate_candidate(source, cid, site, rid.split("/")[1])
+def edition_terms(source):
+    title = source["title"]
+    parts = [part for part in re.split(r"[，,。！!？?、：:;；\s]+", title) if len(normalize_text(part)) >= 3]
+    return list(dict.fromkeys([title, source["author"]] + (parts[-1:] if len(parts)>1 else [])))
+
+
+def reason(exc):
+    if isinstance(exc, (requests.Timeout, TimeoutError)):
+        return "请求超时"
+    if isinstance(exc, requests.HTTPError) and exc.response is not None:
+        return f"HTTP {exc.response.status_code}"
+    if isinstance(exc, ValueError):
+        return "页面结构未识别"
+    if isinstance(exc, HTTPException):
+        return str(exc.detail)
+    return "请求未完成"
+
+
+def resolve_edition(source, cid, site, fn):
+    title, author = (normalize_text(source[field]) for field in ("title", "author"))
+    audit = {"status": "未检出同名同作者作品", "queries": 0}
+    seen = set()
+    errors = []
+    def inspect(bid):
+        if bid in seen:
+            return None
+        seen.add(bid)
+        try:
+            return alternate_candidate(source, cid, site, bid, audit)
+        except Exception as exc:
+            errors.append("目录或章节" + reason(exc))
+
+    for (key, bid), cached in reader.recent_catalogs():
+        if key == site and normalize_text(cached["title"]) == title and normalize_text(cached["author"]) == author:
+            doc = inspect(bid)
             if doc:
-                return doc
-    return None
+                return {**doc, **audit}
+    for term in edition_terms(source):
+        try:
+            rows = fn(term, site)
+            audit["queries"] += 1
+        except Exception as exc:
+            errors.append("检索" + reason(exc))
+            if isinstance(exc, requests.HTTPError) and exc.response is not None and exc.response.status_code in (403,429):
+                break
+            continue
+        for row in rows:
+            if normalize_text(row["title"]) != title:
+                continue
+            names = [normalize_text(a) for a in row["authors"] if a]
+            if names and author not in names:
+                continue
+            rid = reader_key(row["url"])
+            if rid and rid.startswith(site + "/"):
+                doc = inspect(rid.split("/")[1])
+                if doc:
+                    return {**doc, **audit}
+        if seen and not errors:
+            break
+    if errors:
+        audit["warning"] = "、".join(dict.fromkeys(errors))
+        if not audit["queries"] and not seen:
+            audit["status"] = "未能核对"
+    return {"paragraphs": [], **audit}
 
 
 @app.get("/api/alternate/{site}/{bid}/{cid}")
@@ -896,38 +961,42 @@ def alternate(site: str, bid: str, cid: str, response: Response):
         raise HTTPException(404, "目录没有该章节")
     if not normalize_text(source.get("author","")):
         return {"paragraphs": [], "message":"未能核实作者，已停止自动匹配。"}
-    pending, attempted, failed, links = {}, set(), [], []
+    pending, checks, links = {}, [], []
     for key, candidate in other_editions(source, site):
-        if key in attempted:
-            continue
-        attempted.add(key)
         gate = source_slot("alternate-" + key)
+        label = reader.SITES[key][0]
         if not gate.acquire(blocking=False):
-            failed.append(reader.SITES[key][0])
+            checks.append({"source":label, "status":"繁忙", "warning":"请稍后重试"})
             continue
         future = WORKERS.submit(resolve_edition, source, cid, key, candidate)
         future.add_done_callback(lambda _, slot=gate: slot.release())
-        pending[future] = reader.SITES[key][0]
+        pending[future] = label
     try:
-        for future in as_completed(tuple(pending), timeout=12):
+        for future in as_completed(tuple(pending), timeout=14):
             label = pending.pop(future)
             try:
                 doc = future.result()
-            except Exception:
-                failed.append(label)
+            except Exception as exc:
+                checks.append({"source":label,"status":"未能核对","warning":reason(exc)})
                 continue
-            if doc and doc["paragraphs"]:
+            if doc["paragraphs"]:
                 return doc
-            if doc:
+            info = {"source": label, "status": doc.get("status"), "queries":doc.get("queries",0)}
+            if doc.get("url"):
                 links.append({"source": doc["source"], "url": doc["url"]})
+                info["status"] = "同章仅有原站链接"
+            if doc.get("warning"):
+                info["warning"] = doc["warning"]
+            checks.append(info)
     except TimeoutError:
-        failed.extend(pending.values())
+        checks.extend({"source":label,"status":"未能核对","warning":"请求超时"} for label in pending.values())
     finally:
         for future in pending:
             future.cancel()
-    msg = f"已核对 {len(attempted)-len(failed)} 个其他平台，未找到可确认的同章公开正文。"
+    complete = sum(not item.get("warning") for item in checks)
+    msg = f"已完成 {complete}/{len(checks)} 个平台的核对，未找到可确认的同章公开正文。"
     if links:
-        msg = "其他平台有同章目录，但未返回可直接显示的正文。可到原站查看，阅读权限以平台为准。"
-    if failed:
-        msg += "未能核对：" + "、".join(failed) + "。"
-    return {"paragraphs": [], "message": msg, "links": links}
+        msg = "找到同章目录，但未返回可直接显示的正文。可到原站查看。"
+    if complete < len(checks):
+        msg += "有渠道未完整返回，可稍后重试。"
+    return {"paragraphs": [], "message": msg, "links": links, "checks": checks}
