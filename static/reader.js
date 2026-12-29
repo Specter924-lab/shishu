@@ -152,11 +152,44 @@ $("chapters").onclick=e=>{
 };
 $("showToc").onclick=()=>toggleList(toc.hidden);
 $("refreshToc").onclick=()=>loadBook(key,true);
+function showBody(doc,ratio){
+  original(doc.url);
+  const frag=document.createDocumentFragment();
+  doc.paragraphs.forEach(line=>{
+    const p=document.createElement("p");
+    p.textContent=line;frag.appendChild(p);
+  });
+  prose.replaceChildren(frag);
+  $("retryRead").hidden=true;
+  $("checkOther").hidden=true;
+  $("rMessage").textContent=doc.source?"本章来自"+doc.source+" · "+doc.name+"，下一章仍按原目录查找。":"";
+  ready=true;controls();moveTo(ratio);save();
+}
+async function checkOther(ratio){
+  const ctl=request();
+  const row=data.entries[index];
+  $("checkOther").hidden=true;
+  $("retryRead").hidden=true;
+  $("rMessage").textContent=(row.locked?"🔒 原站已锁定。":"原站未返回正文。")+"正在核对其他平台的作者、书名和章节…";
+  try{
+    const doc=await get("/api/alternate/"+key+"/"+row.id,ctl);
+    if(ctl!==currentRequest)return;
+    if(doc.paragraphs.length){showBody(doc,ratio);return;}
+    $("rMessage").textContent=(row.locked?"🔒 原站已锁定。":"")+doc.message;
+  }catch(e){
+    if(ctl!==currentRequest)return;
+    $("rMessage").textContent="未能完成跨站核对，请稍后重试。";
+  }
+  $("checkOther").hidden=false;
+  $("retryRead").hidden=!!row.locked;
+}
+$("checkOther").onclick=()=>checkOther(0);
 async function loadChapter(n,ratio=0){
   if(!data||!data.entries[n])return;
   save();
   ready=false;
   const ctl=request();
+  $("checkOther").hidden=true;
   index=n;
   const row=data.entries[n];
   $("byline").textContent=data.source+"　·　"+(n+1)+" / "+data.entries.length;
@@ -171,19 +204,15 @@ async function loadChapter(n,ratio=0){
     if(ctl!==currentRequest)return;
     original(doc.url);
     if(doc.locked||!doc.paragraphs.length){
-      $("rMessage").textContent=doc.locked?"🔒 本章已锁定。请前往原站登录或订阅。":"此章暂未提供可显示的公开正文，可到原站查看或选择其他来源。";
-      $("retryRead").hidden=doc.locked;
+      await checkOther(ratio);
       return;
     }
-    const frag=document.createDocumentFragment();
-    doc.paragraphs.forEach(line=>{
-      const p=document.createElement("p");
-      p.textContent=line;frag.appendChild(p);
-    });
-    prose.replaceChildren(frag);
-    $("rMessage").textContent="";
-    ready=true;controls();moveTo(ratio);save();
-  }catch(e){if(ctl===currentRequest)errorMsg(e);}
+    showBody(doc,ratio);
+  }catch(e){
+    if(ctl!==currentRequest)return;
+    if(!row.lines)await checkOther(ratio);
+    else errorMsg(e);
+  }
 }
 $("prevRead").onclick=()=>loadChapter(index-1);
 $("nextEnd").onclick=$("nextRead").onclick=()=>loadChapter(index+1);
@@ -197,6 +226,7 @@ async function loadBook(id,refresh=false){
   $("byline").textContent=$("chapterName").textContent="";
   $("rMessage").textContent="正在打开书籍…";
   $("retryRead").hidden=true;
+  $("checkOther").hidden=true;
   $("chapters").replaceChildren();prose.replaceChildren();original(null);controls();
   try{
     const pg=key.startsWith("pg/");
