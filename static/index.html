@@ -39,7 +39,7 @@ small{display:block;color:#687970;line-height:1.5;margin-top:16px}
 <header><h1>📚 拾书</h1><p>中文网文 · 网盘资源 · 出版图书搜索</p></header>
 <main>
 <div class="panel">
-<input id="q" placeholder="输入书名、作者或 ISBN" enterkeyhint="search">
+<input id="q" placeholder="输入书名、作者或 ISBN（ISBN 将精确匹配）" enterkeyhint="search">
 <div class="tabs" role="group" aria-label="搜索类型">
 <button type="button" class="tab active" data-cat="all" aria-pressed="true">综合</button>
 <button type="button" class="tab" data-cat="novels" aria-pressed="false">网文</button>
@@ -58,7 +58,7 @@ small{display:block;color:#687970;line-height:1.5;margin-top:16px}
 <div id="status" aria-live="polite">输入书名开始搜索。</div>
 <div id="progress" class="progress"><span></span></div>
 <div id="results"><div class="empty">等待搜索</div></div>
-<small>结果来自公开书目 API 和搜索引擎索引。网盘结果只是公开网页候选，请核实分享者授权和链接有效性。本工具不绕过登录、付费、提取码或 DRM 限制。</small>
+<small>出版书 ISBN 使用书目 API 精确匹配，不再用普通网页结果冒充书目。网文仅保留起点/刺猬猫站内结果；网盘结果仅为公开网页候选，请核实授权和有效性。本工具不绕过登录、付费、提取码或 DRM 限制。</small>
 </main>
 <script>
 (function(){
@@ -164,7 +164,7 @@ async function runSearch(){
     if(data.errors&&data.errors.length){
       var note=document.createElement("div");
       note.className="meta";
-      note.textContent="部分来源暂不可用，其他来源结果仍已展示。";
+      note.textContent="部分来源暂不可用："+data.errors.join("；");
       results.appendChild(note);
     }
   }catch(error){
