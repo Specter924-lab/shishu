@@ -102,5 +102,39 @@ class DirectSourceTests(unittest.TestCase):
             self.assertEqual(rows[0]["url"], "https://m.qidian.com/book/123/")
 
 
+class FileAndSiteTests(unittest.TestCase):
+    def test_alias_and_both_formats(self):
+        import main
+        for q in ("三国演义", "紅樓夢", "西游记"):
+            card = main.search(main.SearchRequest(category="downloads", query=q))["results"][0]
+            self.assertTrue(card["exact"])
+            self.assertEqual([f["type"] for f in card["files"]], ["epub","txt"])
+
+    def test_small_sites_only(self):
+        import main
+        self.assertEqual([j[0] for j in main.search_novels("测试","small")], ["菠萝包轻小说", "书耽"])
+
+    def test_unknown_id_and_format_do_not_fetch(self):
+        import main
+        from unittest.mock import patch
+        with patch.object(main.requests, "get") as get:
+            for key, fmt in [("111111111", "txt"), ("24264", "html")]:
+                with self.assertRaises(main.HTTPException):
+                    main.download(key, fmt)
+            get.assert_not_called()
+
+    def test_error_page_is_not_an_attachment(self):
+        import main
+        from unittest.mock import patch
+        with patch.object(main.requests, "get") as get:
+            mock = get.return_value.__enter__.return_value
+            mock.status_code = 200
+            mock.iter_content.return_value = [b"<html>blocked</html>"]
+            for fmt in ("txt","epub"):
+                resp = main.download("24264",fmt)
+                self.assertEqual(resp.status_code, 502)
+                self.assertNotIn("content-disposition", resp.headers)
+
+
 if __name__ == "__main__":
     unittest.main()
