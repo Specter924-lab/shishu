@@ -136,5 +136,55 @@ class FileAndSiteTests(unittest.TestCase):
                 self.assertNotIn("content-disposition", resp.headers)
 
 
+class BackupTests(unittest.TestCase):
+    def test_failure_does_not_hide_sibling(self):
+        import main
+        from unittest.mock import patch
+        def bad():
+            raise ValueError()
+        row = make_result("乙", "测试", "https://example.org/b")
+        with patch.object(main,"search_novels",return_value=[("甲",bad),("乙",list,[row])]):
+            data=main.search(main.SearchRequest(query="测试",category="novels",platform="small"))
+        self.assertEqual(data["results"][0]["links"][0]["kind"],"novels")
+        self.assertIn("甲暂不可用",data["errors"])
+
+    def test_deadline_does_not_join_slow_worker(self):
+        import main, threading, time
+        from unittest.mock import patch
+        gate = threading.Event()
+        t = time.monotonic()
+        try:
+            with patch.object(main,"SEARCH_LIMIT",.12), patch.object(main,"search_books",
+                    return_value=[("慢源",gate.wait,2),("快源",list,[make_result("快源","测试","https://example.org/b")])]):
+                events=list(main.snapshots(main.SearchRequest(query="测试",category="books")))
+            self.assertLess(time.monotonic()-t,1)
+            self.assertEqual(events[0]["source"],"快源")
+            self.assertEqual(events[-1]["count"],1)
+            self.assertIn("慢源超时",events[-1]["errors"])
+        finally:
+            gate.set()
+
+    def test_same_work_keeps_three_more_links(self):
+        import main
+        from unittest.mock import patch
+        html = '<title>红袖读书 小说阅读网 QQ阅读</title><h4><a href="/book/1"><cite>测试</cite></a></h4><a class="name default">乙</a><a title="测试" href="//book.qq.com/book-detail/2"></a><a href="//book.qq.com/book-writer/6">乙</a>'
+        with patch.object(main,"fetch_html",return_value=html):
+            rows=[make_result("甲","测试","https://example.org/book/8",authors=["乙"])]
+            for key in main.EXTRA:
+                rows.extend(main.extra_novels("测试",key))
+        self.assertEqual(len(main.merge_results(rows,"novels")[0]["links"]),4)
+
+    def test_index_does_not_include_unrelated_or_fake_domain(self):
+        import main
+        from unittest.mock import patch
+        with patch.object(main,"search_engine",return_value=[
+            ("Bing","测试","https://qidian.com.fake.com/book/1"),
+            ("Bing","无关","https://m.qidian.com/book/2"),
+            ("Bing","测试","https://m.qidian.com/book/3")]):
+            rows=main.indexed_novels("测试","qidian")
+        self.assertEqual(len(rows),1)
+        self.assertTrue(rows[0]["record"])
+
+
 if __name__ == "__main__":
     unittest.main()
