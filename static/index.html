@@ -99,7 +99,7 @@ html:has(#book[open]){overflow:hidden}
 <option value="sd">书耽</option>
 </optgroup>
 <optgroup id="extraSites" label="更多网文">
-<option value="qq">QQ阅读</option><option value="hongxiu">红袖读书</option><option value="readnovel">小说阅读网</option>
+<option value="zh">纵横中文网</option><option value="qq">QQ阅读</option><option value="hongxiu">红袖读书</option><option value="readnovel">小说阅读网</option>
 </optgroup>
 </select>
 </div>
@@ -148,7 +148,7 @@ html:has(#book[open]){overflow:hidden}
     <button id="nextRead">下一章</button>
   </div>
 </dialog>
-<script src="/static/reader.js?v=10" defer></script>
+<script src="/static/reader.js?v=11" defer></script>
 
 <script>
 (function(){
@@ -186,12 +186,14 @@ tabs.forEach(function(button){
 
 var liveStatus="", revision=0;
 const webResults=document.getElementById("webResults");
-window.searchWeb=async function(container,query,author="",chapter=""){
+window.searchWeb=async function(container,query,author="",chapter="",signal){
   const panel=document.createElement("section");
   container.replaceChildren(panel);
   panel.style.cssText="margin:12px 0;line-height:1.65;font-size:15px;overflow-wrap:anywhere";
   panel.textContent="正在搜公开网页，核对"+(chapter?"书名和章名":"书名")+"…";
   const ctl=new AbortController(), timer=setTimeout(()=>ctl.abort(),16000);
+  const cancel=()=>ctl.abort();
+  signal?.addEventListener("abort",cancel,{once:true});
   try{
     const res=await fetch("/api/web?"+new URLSearchParams({query,author,chapter}),{signal:ctl.signal});
     const doc=await res.json();
@@ -213,7 +215,7 @@ window.searchWeb=async function(container,query,author="",chapter=""){
     info.textContent=Object.entries(doc.checks).map(([e,state])=>e+" "+state).join(" · ");
     panel.append(info);
   }catch(e){panel.textContent="网页检索未完成，请稍后重试。";}
-  finally{clearTimeout(timer);}
+  finally{clearTimeout(timer);signal?.removeEventListener("abort",cancel);}
 };
 document.getElementById("webGo").onclick=()=>{
   const q=queryInput.value.trim();
