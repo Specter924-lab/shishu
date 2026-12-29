@@ -131,7 +131,7 @@ function clearSearch(){
 platform.addEventListener("change",clearSearch);
 queryInput.addEventListener("input",clearSearch);
 function addLink(parent,label,url){
-  if(!url.startsWith("/read/")&&!/^https?:\/\//i.test(url))return;
+  if(!url.startsWith("/catalog/ciweimao/")&&!url.startsWith("/read/")&&!/^https?:\/\//i.test(url))return;
   var a=document.createElement("a");
   a.href=url;
   a.target="_blank";
@@ -245,6 +245,7 @@ function render(items){
       var first=readers[0];
       addLink(card,first.source+" · "+first.read.label,first.read.href);
       card.lastElementChild.className="download";
+      if(first.catalog)addLink(card,"章节目录",first.catalog);
     }
     var other=(item.links||[]).filter(function(l){
       return l!==readers[0]&&(l.url!==item.url||l.read);
@@ -258,7 +259,10 @@ function render(items){
       caption.textContent="备用来源（"+other.length+"）";
       alt.appendChild(caption);
       other.forEach(function(l){
-        if(l.read)addLink(alt,l.source+" · "+l.read.label,l.read.href);
+        if(l.read){
+          addLink(alt,l.source+" · "+l.read.label,l.read.href);
+          if(l.catalog)addLink(alt,"章节目录",l.catalog);
+        }
         else addLink(alt,l.source+(l.record?" · 仅书目":""),l.url);
       });
       card.appendChild(alt);
