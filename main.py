@@ -1,3 +1,7 @@
+from pathlib import Path
+from tempfile import SpooledTemporaryFile
+from zipfile import ZipFile, BadZipFile
+from fastapi import HTTPException
 from html import unescape
 from urllib.parse import quote, parse_qsl, urlencode
 import base64
@@ -96,7 +100,7 @@ def canonical_url(url):
     params = [(k,v) for k,v in parse_qsl(parsed.query, keep_blank_values=True)
               if not k.lower().startswith("utm_") and k.lower() not in ("from", "spm", "gclid")]
     fragment = "" if parsed.fragment == "top" else parsed.fragment
-    if host_matches(host, ("qidian.com", "douban.com")):
+    if host_matches(host, ("qidian.com", "douban.com", "sfacg.com", "shuge.org")):
         path = path.rstrip("/") + "/"
     return urlunparse((parsed.scheme, host, path, "", urlencode(params), fragment))
 
@@ -113,6 +117,8 @@ def merge_results(results, category):
         if key not in groups:
             groups[key] = {**row, "url": url, "links": []}
         card = groups[key]
+        if row.get("files"):
+            card["files"] = list({f["path"]: f for f in card.get("files", []) + row["files"]}.values())
         if url not in [link["url"] for link in card["links"]]:
             card["links"].append({"source": row["source"], "url": url})
         if row["source"] not in card["source"].split(" / "):
@@ -358,12 +364,102 @@ def run_sources(jobs):
     return results, errors
 
 
+# Source: https://www.gutenberg.org/cache/epub/feeds/pg_catalog.csv.gz
+# Chinese text records only. Simplified titles are search aliases, not translations.
+with Path(__file__).with_name("gutenberg-zh.tsv").open(encoding="utf8") as catalog:
+    PG = {key: (simple, original) for key, simple, original in
+          (line.rstrip("\n").split("\t") for line in catalog)}
+
+def editions(query):
+    aliases = {"三国演义": "三国志演义", "三國演義": "三国志演义"}
+    query = aliases.get(query, query)
+    out = []
+    for key, (simple, original) in PG.items():
+        score = max(match(query, simple), match(query, original))
+        if not score:
+            continue
+        result = make_result("古腾堡计划", simple, f"https://www.gutenberg.org/ebooks/{key}",
+                             f"原题《{original}》 · 以原文版本下载", score=score + .14)
+        result["files"] = [{"type": fmt, "path": f"/download/{key}/{fmt}"}
+                           for fmt in ("epub", "txt")]
+        result["title_match"] = score == 1
+        out.append(result)
+    return out
+
+
+@app.get("/download/{key}/{fmt}")
+def download(key: str, fmt: str):
+    if key not in PG or fmt not in ("epub", "txt"):
+        raise HTTPException(404, "未收录该文件")
+    suffix = "-images-3.epub" if fmt == "epub" else ".txt"
+    url = f"https://www.gutenberg.org/cache/epub/{key}/pg{key}{suffix}"
+    # Check the file before sending attachment headers. Never forward HTML errors.
+    buf = SpooledTemporaryFile(max_size=1024*1024)
+    try:
+        with requests.get(url, headers=HEADERS, timeout=(5, 18), stream=True,
+                          allow_redirects=False) as r:
+            if r.status_code != 200:
+                raise ValueError()
+            for block in r.iter_content(65536):
+                if buf.tell() + len(block) > 32*1024*1024:
+                    raise ValueError()
+                buf.write(block)
+        size = buf.tell()
+        buf.seek(0)
+        if fmt == "epub":
+            with ZipFile(buf) as doc:
+                if doc.getinfo("mimetype").file_size > 64 or doc.read("mimetype").strip() != b"application/epub+zip":
+                    raise ValueError()
+        elif b"gutenberg" not in buf.read(4096).lower():
+            raise ValueError()
+        buf.seek(0)
+    except (requests.RequestException, ValueError, BadZipFile, KeyError, OSError, RuntimeError):
+        buf.close()
+        return HTMLResponse(f'<p>文件暂时无法获取，请换一种格式或<a href="https://www.gutenberg.org/ebooks/{key}">查看原书页</a>。</p>', status_code=502)
+    filename = quote(PG[key][0], safe="") + "." + fmt
+    def chunks():
+        try:
+            while chunk := buf.read(65536):
+                yield chunk
+        finally:
+            buf.close()
+    return StreamingResponse(chunks(), media_type="application/epub+zip" if fmt == "epub" else "text/plain",
+        headers={"Content-Length": str(size), "X-Content-Type-Options": "nosniff",
+                 "Content-Disposition": f"attachment; filename=book-{key}.{fmt}; filename*=UTF-8''{filename}"})
+
+
+def niche(query, site):
+    q = quote(query, safe="")
+    if site == "sf":
+        page = fetch_html("https://s.sfacg.com/?Key=" + q + "&S=1")
+        rows = re.findall(r'<a href="(https://book\.sfacg\.com/Novel/\d+/?)"[^>]*orange_link2">(.*?)</a></strong><br\s*/?>\s*综合信息：\s*([^/<]*)', page, re.S)
+        label = "菠萝包轻小说"
+    elif site == "sd":
+        page = fetch_html("https://www.shubl.com/index/get_search_book_list/" + q)
+        rows = re.findall(r'<a class="text-default book-name"[^>]*href="(https://www\.shubl\.com/book/book_detail/\d+)">(.*?)</a>\s*<div[^>]+>\s*作者：([^<]*)', page, re.S)
+        label = "书耽"
+    else:
+        data = get_json("https://www.shuge.org/wp-json/wp/v2/search", {"search": query})
+        rows = [(i["url"], i["title"], "") for i in data if i.get("subtype") == "portfolio"
+                and i["url"].startswith("https://www.shuge.org/view/")]
+        label = "书格"
+    out = []
+    for url, raw, author in rows:
+        title = unescape(re.sub("<[^>]+>", "", raw)).strip()
+        authors = [unescape(author.strip())] if author.strip() else []
+        rank = match(query, title, authors)
+        if rank:
+            out.append(make_result(label, title, url, "", authors, rank + .08))
+    return out
+
+
 def search_books(query):
     jobs = [("豆瓣读书", douban, query)]
     if is_isbn(query):
         jobs.append(("ISBN", search_books_isbn, clean_isbn(query)))
     else:
-        jobs.extend([("微信读书", weread, query, "books"),
+        jobs.extend([("古腾堡计划", editions, query), ("书格", niche, query, "shu"),
+                     ("微信读书", weread, query, "books"),
                      ("Google Books", search_google_books_title, query),
                      ("Open Library", search_open_library_title, query)])
     return jobs
@@ -372,6 +468,9 @@ def search_books(query):
 def search_novels(query, platform):
     jobs = [(label, novels, query, key) for key,label in
             [("qidian", "起点"), ("ciweimao", "刺猬猫")] if platform in ("all", key)]
+    for key, label in (("sf", "菠萝包轻小说"), ("sd", "书耽")):
+        if platform in ("all", "small", key):
+            jobs.append((label, niche, query, key))
     if platform == "all":
         jobs.append(("微信读书", weread, query, "novels"))
     return jobs
@@ -404,7 +503,7 @@ def home():
 
 @app.get("/health")
 def health():
-    return {"ok": True, "app": "shishu-search-v3.1"}
+    return {"ok": True, "app": "shishu-search-v4"}
 
 def snapshots(req: SearchRequest):
     query = unicodedata.normalize("NFKC", req.query).strip().strip("《》").strip()
@@ -415,8 +514,8 @@ def snapshots(req: SearchRequest):
         yield {"count": 0, "results": [], "errors": ["搜索词最多 100 个字符"]}
         return
 
-    category = req.category if req.category in ("all", "books", "novels", "netdisk") else "all"
-    platform = req.platform if req.platform in ("all", "ciweimao", "qidian") else "all"
+    category = req.category if req.category in ("all", "books", "novels", "netdisk", "downloads") else "all"
+    platform = req.platform if req.platform in ("all", "ciweimao", "qidian", "sf", "sd", "small") else "all"
     if category in ("all", "books") and re.fullmatch(r"(?i)(?:ISBN(?:-1[03])?[: ]*)?[0-9Xx —–-]+", query) and len(clean_isbn(query)) in (10, 13):
         category = "books"
         query = clean_isbn(query)
@@ -427,7 +526,9 @@ def snapshots(req: SearchRequest):
     categories = ("books", "novels", "netdisk") if category == "all" else (category,)
     jobs, results, errors = [], [], []
     for kind in categories:
-        if kind == "books":
+        if kind == "downloads":
+            sources = [("古腾堡计划", editions, query)]
+        elif kind == "books":
             sources = search_books(query)
         elif kind == "novels":
             sources = search_novels(query, platform)
@@ -450,7 +551,7 @@ def snapshots(req: SearchRequest):
                 errors.append(name + "暂不可用")
             cards = merge_results(results, category)
             for card in cards:
-                card["exact"] = (is_isbn(query) or normalize_text(query) == normalize_text(card["title"])
+                card["exact"] = (card.get("title_match", False) or is_isbn(query) or normalize_text(query) == normalize_text(card["title"])
                                  or any(normalize_text(query) == normalize_text(a) for a in card["authors"]))
             cards.sort(key=lambda card: not card["exact"])
             yield {"count": len(cards), "results": cards, "errors": list(dict.fromkeys(errors)),
