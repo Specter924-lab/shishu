@@ -106,6 +106,8 @@ html:has(#book[open]){overflow:hidden}
 <div id="hint" hidden>可搜简繁体中文书名，如《西游记》。iPhone 下载 EPUB 后，可在“文件”中打开并分享至“图书”。</div>
 <button id="go" type="button">搜索</button>
 </div>
+<button type="button" id="webGo" style="margin-top:8px">搜网页</button>
+<div id="webResults" aria-live="polite"></div>
 <a id="resume" hidden></a>
 <div id="status" aria-live="polite">输入书名开始搜索。</div>
 <div id="progress" class="progress"><span></span></div>
@@ -146,7 +148,7 @@ html:has(#book[open]){overflow:hidden}
     <button id="nextRead">下一章</button>
   </div>
 </dialog>
-<script src="/static/reader.js?v=9" defer></script>
+<script src="/static/reader.js?v=10" defer></script>
 
 <script>
 (function(){
@@ -183,7 +185,43 @@ tabs.forEach(function(button){
 });
 
 var liveStatus="", revision=0;
+const webResults=document.getElementById("webResults");
+window.searchWeb=async function(container,query,author="",chapter=""){
+  const panel=document.createElement("section");
+  container.replaceChildren(panel);
+  panel.style.cssText="margin:12px 0;line-height:1.65;font-size:15px;overflow-wrap:anywhere";
+  panel.textContent="正在搜公开网页，核对"+(chapter?"书名和章名":"书名")+"…";
+  const ctl=new AbortController(), timer=setTimeout(()=>ctl.abort(),16000);
+  try{
+    const res=await fetch("/api/web?"+new URLSearchParams({query,author,chapter}),{signal:ctl.signal});
+    const doc=await res.json();
+    if(!res.ok){panel.textContent=typeof doc.detail==="string"?doc.detail:"请缩短书名后重试";return;}
+    panel.textContent=doc.results.length?"网页线索 · 正文开放情况请到原页确认":"本次未找到匹配的网页标题";
+    for(const h of doc.results){
+      if(!h.url.startsWith("https://"))continue;
+      const a=document.createElement("a");
+      a.href=h.url;a.rel="noopener noreferrer";a.target="_blank";
+      a.style.cssText="display:block;padding:9px 0;color:inherit;text-decoration:underline";
+      a.textContent=h.title+" ↗";
+      const note=document.createElement("div");
+      note.style.fontSize="13px";
+      note.textContent=new URL(h.url).hostname+" · "+(h.verified?"已核对页面标题"+(author?"及作者名":""):"仅搜索结果匹配");
+      panel.append(a,note);
+    }
+    const info=document.createElement("div");
+    info.style.cssText="font-size:13px;margin-top:8px";
+    info.textContent=Object.entries(doc.checks).map(([e,state])=>e+" "+state).join(" · ");
+    panel.append(info);
+  }catch(e){panel.textContent="网页检索未完成，请稍后重试。";}
+  finally{clearTimeout(timer);}
+};
+document.getElementById("webGo").onclick=()=>{
+  const q=queryInput.value.trim();
+  if(!q){queryInput.focus();status.textContent="请先输入书名。";return;}
+  window.searchWeb(webResults,q);
+};
 function clearSearch(){
+  webResults.replaceChildren();
   revision++;
   stopProgress();
 
@@ -374,6 +412,7 @@ function stopProgress(){
 async function runSearch(){
   var q=queryInput.value.trim();
   if(!q){status.textContent="请先输入书名或作者。";queryInput.focus();return;}
+  webResults.replaceChildren();
   var id=++revision;
   var ctl=new AbortController();
   var cutoff=setTimeout(function(){ctl.abort();},30000);
@@ -414,6 +453,10 @@ async function runSearch(){
     remember(q,data.results||[]);
     showShelf(q,data.results);
     render(data.results||[]);
+    if(!webResults.childElementCount && ["all","novels","books"].includes(category)
+       && !/^[0-9Xx -]{10,20}$/.test(q) && !(data.results||[]).some(i=>i.exact&&!i.record)){
+      window.searchWeb(webResults,q);
+    }
     if(category==="novels"&&platform.value!=="all"&&!(data.results||[]).some(function(i){return i.exact&&!i.record;})){
       var retry=document.createElement("button");
       retry.textContent="改搜全部网文平台";
