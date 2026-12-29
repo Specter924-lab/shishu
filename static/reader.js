@@ -208,6 +208,9 @@ async function checkOther(ratio){
     if(ctl!==currentRequest)return;
     $("rMessage").textContent="未能完成跨站核对，请稍后重试。";
   }
+  const web=document.createElement("div");
+  alternativeLinks.appendChild(web);
+  window.searchWeb(web,data.title,data.author||"",row.name);
   $("checkOther").hidden=false;
   $("retryRead").hidden=!!row.locked;
 }
