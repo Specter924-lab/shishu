@@ -237,5 +237,52 @@ class MobileCatalogTests(unittest.TestCase):
             self.assertEqual(main.cwm_segments("方舟 圣骏堡"),[{"title":"方舟与圣骏堡"}])
 
 
+class InAppReadingTests(unittest.TestCase):
+    def test_recognized_sources_only(self):
+        from reader import reader_key
+        self.assertEqual(reader_key("https://www.ciweimao.com/book/42"),"ciweimao/42")
+        self.assertEqual(reader_key("https://www.gutenberg.org/ebooks/24264"),"pg/24264")
+        self.assertIsNone(reader_key("https://www.ciweimao.com.example.org/book/42"))
+        self.assertIsNone(reader_key("https://www.ciweimao.com/book/../42"))
+
+    def test_locked_and_unknown_entries_never_fetch_body(self):
+        from unittest.mock import patch
+        from fastapi import Response, HTTPException
+        import reader
+        with patch.object(reader,"catalog_for",return_value={"entries":[{"id":"21","locked":True}]}), patch.object(reader,"fetch") as fetch:
+            blocked=reader.chapter("ciweimao","2","21",Response())
+            self.assertTrue(blocked["locked"])
+            self.assertEqual(blocked["paragraphs"],[])
+            with self.assertRaises(HTTPException):
+                reader.chapter("ciweimao","2","22",Response())
+            fetch.assert_not_called()
+
+    def test_public_text_only(self):
+        from reader import paragraphs
+        html = """<div class="read-bd" id="J_BookRead">
+            <p class="chapter">甲<span>ignore</span><a>评论</a>
+            <p class="chapter">乙<script>ignore</script></div>"""
+        self.assertEqual(paragraphs("ciweimao",html),["甲","乙"])
+        page='<main id="c-33"><p>正文</p></main>'
+        self.assertEqual(paragraphs("qidian",page),[])
+        self.assertEqual(paragraphs("qidian",page+'"vipStatus":1'),[])
+        self.assertEqual(paragraphs("qidian",page+'"vipStatus":0'),["正文"])
+
+    def test_qq_list_lock_is_outside_link(self):
+        from reader import parse_catalog
+        rows = '<li><a href="//book.qq.com/book-read/2/1"><span class="name">开头</span></a><i class="lock"></i></li>'
+        self.assertTrue(parse_catalog("qq","2",rows)["entries"][0]["locked"])
+
+    def test_not_a_proxy(self):
+        from unittest.mock import patch
+        from fastapi import HTTPException
+        import reader
+        with patch.object(reader,"fetch") as fetch:
+            for site,book in [("other","23"),("qidian","a?url"),("qq","0/2")]:
+                with self.assertRaises(HTTPException):
+                    reader.catalog_for(site,book)
+            fetch.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()
