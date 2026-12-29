@@ -83,7 +83,7 @@ summary{padding:9px 0;color:#176b52;cursor:pointer}
 <details id="shelf" hidden><summary id="savedTitle"></summary><div id="shelfList"></div></details>
 <div id="results"><div class="empty">等待搜索</div></div>
 <div class="meta"><label><input type="checkbox" id="keep" checked>本机保留最近 100 本精确匹配的网文书目</label><button id="clearShelf" type="button">清空书目</button><div id="saveNote">仅在此浏览器保存书名、作者、来源链接和日期，不保存正文。</div></div>
-<small>下载收录古腾堡计划中文文本，含分卷。请按所在地版权规定使用。网文点书名查看原文，登录和付费要求以书站为准。</small>
+<small>下载收录古腾堡计划中文文本，含分卷。请按所在地版权规定使用。点书名查看作品页，绿色阅读按钮可打开原站章节或目录。试读范围与登录要求以原站为准。</small>
 </main>
 <script>
 (function(){
@@ -131,7 +131,7 @@ function clearSearch(){
 platform.addEventListener("change",clearSearch);
 queryInput.addEventListener("input",clearSearch);
 function addLink(parent,label,url){
-  if(!/^https?:\/\//i.test(url))return;
+  if(!url.startsWith("/read/")&&!/^https?:\/\//i.test(url))return;
   var a=document.createElement("a");
   a.href=url;
   a.target="_blank";
@@ -179,7 +179,7 @@ function remember(q,items){
   if(!keep.checked)return;
   var edited=false;
   items.forEach(function(i){
-    if(!i.exact||norm(i.title)!==norm(q))return;
+    if(!i.exact||!(i.title_match||norm(i.title)===norm(q)))return;
     var links=i.links.filter(function(l){return l.kind==="novels"&&!l.record;});
     if(!links.length)return;
     var author=(i.authors||[]).join("、");
@@ -240,7 +240,15 @@ function render(items){
       a.textContent="下载 "+file.type.toUpperCase();
       card.appendChild(a);
     });
-    var other=(item.links||[]).filter(function(l){return l.url!==item.url;});
+    var readers=(item.links||[]).filter(function(l){return !!l.read;});
+    if(readers.length){
+      var first=readers[0];
+      addLink(card,first.source+" · "+first.read.label,first.read.href);
+      card.lastElementChild.className="download";
+    }
+    var other=(item.links||[]).filter(function(l){
+      return l!==readers[0]&&(l.url!==item.url||l.read);
+    });
     if(other.length){
       var alt=document.createElement("details");
       alt.className="alternates";
@@ -249,7 +257,10 @@ function render(items){
       var caption=document.createElement("summary");
       caption.textContent="备用来源（"+other.length+"）";
       alt.appendChild(caption);
-      other.forEach(function(l){addLink(alt,l.source+(l.record?" · 仅书目":""),l.url);});
+      other.forEach(function(l){
+        if(l.read)addLink(alt,l.source+" · "+l.read.label,l.read.href);
+        else addLink(alt,l.source+(l.record?" · 仅书目":""),l.url);
+      });
       card.appendChild(alt);
     }
     (index<limit?results:extra).appendChild(card);
