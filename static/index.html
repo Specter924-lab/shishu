@@ -39,6 +39,12 @@ article a.download{background:#176b52;color:white;font-weight:600}
 article h3 a{background:transparent;padding:4px 0;margin:0;font-size:17px}
 .card{overflow-wrap:anywhere}
 #hint{font-size:13px;color:#52635a;margin-bottom:12px}
+#shelf, .alternates{margin:10px 0;font-size:14px}
+summary{padding:9px 0;color:#176b52;cursor:pointer}
+.saved{border-top:1px solid #dce7df;font-size:13px;padding:10px 0}
+.saved a{display:inline-block;padding:10px 10px 6px 0}
+#keep{width:auto;margin:0 6px 0 0}
+#clearShelf{width:auto;margin-left:10px;background:transparent;color:#176b52;font-size:13px;padding:10px}
 </style>
 </head>
 <body>
@@ -63,6 +69,9 @@ article h3 a{background:transparent;padding:4px 0;margin:0;font-size:17px}
 <option value="sf">菠萝包轻小说</option>
 <option value="sd">书耽</option>
 </optgroup>
+<optgroup id="extraSites" label="更多网文">
+<option value="qq">QQ阅读</option><option value="hongxiu">红袖读书</option><option value="readnovel">小说阅读网</option>
+</optgroup>
 </select>
 </div>
 <div id="hint" hidden>可搜简繁体中文书名，如《西游记》。iPhone 下载 EPUB 后，可在“文件”中打开并分享至“图书”。</div>
@@ -71,7 +80,9 @@ article h3 a{background:transparent;padding:4px 0;margin:0;font-size:17px}
 <div id="status" aria-live="polite">输入书名开始搜索。</div>
 <div id="progress" class="progress"><span></span></div>
 
+<details id="shelf" hidden><summary id="savedTitle"></summary><div id="shelfList"></div></details>
 <div id="results"><div class="empty">等待搜索</div></div>
+<div class="meta"><label><input type="checkbox" id="keep" checked>本机保留最近 100 本精确匹配的网文书目</label><button id="clearShelf" type="button">清空书目</button><div id="saveNote">仅在此浏览器保存书名、作者、来源链接和日期，不保存正文。</div></div>
 <small>下载收录古腾堡计划中文文本，含分卷。请按所在地版权规定使用。网文点书名查看原文，登录和付费要求以书站为准。</small>
 </main>
 <script>
@@ -93,7 +104,9 @@ function setCategory(next){
   var downloads=next==="downloads";
   document.getElementById("hint").hidden=!downloads;
   document.getElementById("niche").disabled=next!=="novels";
-  if(next!=="novels"&&["sf","sd","small"].includes(platform.value))platform.value="all";
+  document.getElementById("extraSites").disabled=next!=="novels";
+  if(next!=="novels"&&!["ciweimao","qidian"].includes(platform.value))platform.value="all";
+  showShelf(queryInput.value);
   queryInput.placeholder=downloads?"输入可下载的中文书名":"输入书名、作者或 ISBN";
   tabs.forEach(function(button){
     var selected=button.getAttribute("data-cat")===category;
@@ -112,6 +125,7 @@ function clearSearch(){
   stopProgress();
 
   results.replaceChildren();
+  showShelf(queryInput.value);
   status.textContent="输入书名开始搜索。";
 }
 platform.addEventListener("change",clearSearch);
@@ -125,17 +139,77 @@ function addLink(parent,label,url){
   a.textContent=label+" ↗";
   parent.appendChild(a);
 }
+var shelf=document.getElementById("shelf"), shelfList=document.getElementById("shelfList");
+var key5="shishu.bookmarks.v1", keep=document.getElementById("keep"), saved=[];
+function norm(s){return String(s||"").normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]/gu,"");}
+function saveShelf(){
+  try{
+    localStorage.setItem(key5,JSON.stringify(saved));
+    localStorage.setItem(key5+".enabled",keep.checked?"1":"0");
+  }catch(e){document.getElementById("saveNote").textContent="浏览器未允许保存，仅本页有效。";}
+}
+try{
+  keep.checked=localStorage.getItem(key5+".enabled")!=="0";
+  var stored=JSON.parse(localStorage.getItem(key5)||"[]");
+  if(Array.isArray(stored))saved=stored.filter(function(i){return i&&typeof i.title==="string"&&Array.isArray(i.links)&&typeof i.author==="string";}).slice(0,100);
+}catch(e){}
+function showShelf(q,live){
+  var term=norm(q),seen=new Set();
+  (live||[]).forEach(function(item){(item.links||[]).forEach(function(l){seen.add(l.url);});});
+  shelfList.replaceChildren();
+  if(category==="all"||category==="novels"){
+    saved.forEach(function(i){
+      if(term&&!norm(i.title).includes(term)&&norm(i.author)!==term)return;
+      var links=i.links.filter(function(l){return !seen.has(l.url);});
+      if(!links.length)return;
+      var row=document.createElement("div");
+      row.className="saved";
+      row.textContent=i.title+" · "+i.author+" · "+new Date(i.date).toLocaleDateString();
+      row.appendChild(document.createElement("br"));
+      links.forEach(function(l){addLink(row,l.source,l.url);});
+      shelfList.appendChild(row);
+    });
+  }
+  var count=shelfList.childElementCount;
+  document.getElementById("savedTitle").textContent="本机旧书目（"+count+"）· 链接可能失效";
+  shelf.hidden=!count;
+  shelf.open=!!term&&count>0&&count<=4;
+}
+function remember(q,items){
+  if(!keep.checked)return;
+  var edited=false;
+  items.forEach(function(i){
+    if(!i.exact||norm(i.title)!==norm(q))return;
+    var links=i.links.filter(function(l){return l.kind==="novels"&&!l.record;});
+    if(!links.length)return;
+    var author=(i.authors||[]).join("、");
+    var index=saved.findIndex(function(x){return norm(i.title)===norm(x.title)&&norm(x.author)===norm(author);});
+    var prev=index<0?[]:saved.splice(index,1)[0].links;
+    var unique=new Map();
+    links.concat(prev).forEach(function(l){if(!unique.has(l.url))unique.set(l.url,{source:l.source,url:l.url});});
+    saved.unshift({title:i.title,author:author,date:Date.now(),links:Array.from(unique.values()).slice(0,12)});
+    edited=true;
+  });
+  if(edited){saved=saved.slice(0,100);saveShelf();}
+}
+keep.onchange=saveShelf;
+document.getElementById("clearShelf").onclick=function(){
+  saved=[];saveShelf();showShelf(queryInput.value);
+  document.getElementById("saveNote").textContent="本机旧书目已清空。";
+};
+showShelf("");
 function render(items){
-  var expanded=!!results.querySelector("details[open]");
+  var opened=new Set(Array.from(results.querySelectorAll(".alternates[open]")).map(function(d){return d.dataset.url;}));
+  var expanded=!!results.querySelector("details.related[open]");
   results.innerHTML="";
   if(!items.length){
-    results.innerHTML=category==="downloads"?'<div class="empty">暂未收录这本书的下载版。可切换到网文或出版书查看作品页。</div>':'<div class="empty">没有找到结果。可以尝试作品别名或缩短书名。</div>';
+    results.innerHTML=category==="downloads"?'<div class="empty">暂未收录这本书的下载版。可切换到网文或出版书查看作品页。</div>':(shelf.hidden?'<div class="empty">暂未查到，可尝试作品别名或缩短书名。</div>':'<div class="empty">在线来源未命中，可查看上方本机旧书目。</div>');
     return;
   }
   var exact=items.filter(function(i){return i.exact}).length;
   var limit=exact||5;
   var extra=document.createElement("details");
-  extra.open=expanded;
+  extra.className="related";extra.open=expanded;
   var summary=document.createElement("summary");
   summary.style.padding="14px 0";
   summary.textContent="其他相关书名（"+(items.length-limit)+"）";
@@ -146,6 +220,7 @@ function render(items){
     var source=document.createElement("span");
     source.className="source";
     source.textContent=(item.links||[item])[0].source||"搜索结果";
+    if(item.record)source.textContent+=" · 仅书目";
     var title=document.createElement("h3");
     addLink(title,item.title||"未提供标题",item.url);
     var author=document.createElement("div");
@@ -165,10 +240,18 @@ function render(items){
       a.textContent="下载 "+file.type.toUpperCase();
       card.appendChild(a);
     });
-    (item.links||[item]).forEach(function(link){
-      if(link.url===item.url||!link.source.startsWith("公开分享"))return;
-      addLink(card,link.source,link.url);
-    });
+    var other=(item.links||[]).filter(function(l){return l.url!==item.url;});
+    if(other.length){
+      var alt=document.createElement("details");
+      alt.className="alternates";
+      alt.dataset.url=item.url;
+      alt.open=opened.has(item.url);
+      var caption=document.createElement("summary");
+      caption.textContent="备用来源（"+other.length+"）";
+      alt.appendChild(caption);
+      other.forEach(function(l){addLink(alt,l.source+(l.record?" · 仅书目":""),l.url);});
+      card.appendChild(alt);
+    }
     (index<limit?results:extra).appendChild(card);
   });
   if(items.length>limit)results.appendChild(extra);
@@ -200,12 +283,15 @@ async function runSearch(){
   var q=queryInput.value.trim();
   if(!q){status.textContent="请先输入书名或作者。";queryInput.focus();return;}
   var id=++revision;
+  var ctl=new AbortController();
+  var cutoff=setTimeout(function(){ctl.abort();},30000);
 
+  showShelf(q);
   startProgress();
   results.innerHTML='<div class="empty">正在搜索，请稍候…</div>';
   try{
     var streaming=!!(window.ReadableStream&&window.TextDecoder);
-    var response=await fetch(streaming?"/api/search/stream":"/api/search",{method:"POST",headers:{"Content-Type":"application/json"},
+    var response=await fetch(streaming?"/api/search/stream":"/api/search",{signal:ctl.signal,method:"POST",headers:{"Content-Type":"application/json"},
       body:JSON.stringify({query:q,category:category,platform:category==="all"?"all":platform.value})});
     if(!response.ok)throw new Error("服务器返回 "+response.status);
     var data;
@@ -233,7 +319,15 @@ async function runSearch(){
     if(id!==revision)return;
     var seconds=((Date.now()-started)/1000).toFixed(1);
     stopProgress();
+    remember(q,data.results||[]);
+    showShelf(q,data.results);
     render(data.results||[]);
+    if(category==="novels"&&platform.value!=="all"&&!(data.results||[]).some(function(i){return i.exact&&!i.record;})){
+      var retry=document.createElement("button");
+      retry.textContent="改搜全部网文平台";
+      retry.onclick=function(){platform.value="all";runSearch();};
+      results.prepend(retry);
+    }
     status.textContent="搜索完成：找到 "+(data.count||0)+" 条候选结果，用时 "+seconds+" 秒"+
       ((data.errors&&data.errors.length)?"，详见下方提示":"");
     if(data.errors&&data.errors.length){
@@ -245,9 +339,11 @@ async function runSearch(){
   }catch(error){
     if(id!==revision)return;
     stopProgress();
+    if(data&&data.results)remember(q,data.results);
+    showShelf(q);
     status.textContent="搜索暂时失败："+error.message;
     if(!results.querySelector("article"))results.innerHTML='<div class="empty">请稍后重试；如果持续失败，请把这条提示发给我。</div>';
-  }
+  }finally{clearTimeout(cutoff);}
 }
 searchButton.addEventListener("click",runSearch);
 queryInput.addEventListener("keydown",function(event){if(event.key==="Enter")runSearch();});
