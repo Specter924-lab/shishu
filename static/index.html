@@ -30,7 +30,7 @@ button:disabled{opacity:.65}
 .card h3{font-size:16px;line-height:1.4;margin:7px 0}
 .meta{font-size:12px;color:#687970}.desc{font-size:13px;line-height:1.5;color:#52635a;margin:7px 0}
 .source{font-size:11px;color:#38644e;background:#eef5ef;border-radius:20px;padding:4px 8px}
-a{color:#176b52;text-decoration:none;font-size:13px}
+article a,#more a{display:inline-block;padding:11px;background:#eef5ef;border-radius:10px;margin:4px 6px 0 0}a{color:#176b52;text-decoration:none;font-size:13px}
 .empty{text-align:center;color:#687970;padding:25px 8px}
 small{display:block;color:#687970;line-height:1.5;margin-top:16px}
 </style>
@@ -48,7 +48,7 @@ small{display:block;color:#687970;line-height:1.5;margin-top:16px}
 </div>
 <div id="platformWrap" hidden>
 <select id="platform" aria-label="网文平台">
-<option value="all">刺猬猫 + 起点</option>
+<option value="all">全部平台</option>
 <option value="ciweimao">刺猬猫 / 欢乐书客</option>
 <option value="qidian">起点中文网</option>
 </select>
@@ -57,6 +57,7 @@ small{display:block;color:#687970;line-height:1.5;margin-top:16px}
 </div>
 <div id="status" aria-live="polite">输入书名开始搜索。</div>
 <div id="progress" class="progress"><span></span></div>
+<div id="more" class="meta"></div>
 <div id="results"><div class="empty">等待搜索</div></div>
 <small>出版书 ISBN 使用书目 API 精确匹配，不再用普通网页结果冒充书目。网文仅保留起点/刺猬猫站内结果；网盘结果仅为公开网页候选，请核实授权和有效性。本工具不绕过登录、付费、提取码或 DRM 限制。</small>
 </main>
@@ -74,6 +75,7 @@ var results=document.getElementById("results");
 var timer=null, started=0, progressStep=0;
 
 function setCategory(next){
+  if(category!==next)clearSearch();
   category=next;
   tabs.forEach(function(button){
     var selected=button.getAttribute("data-cat")===category;
@@ -86,10 +88,40 @@ tabs.forEach(function(button){
   button.addEventListener("click",function(){setCategory(button.getAttribute("data-cat"));});
 });
 
-function escapeHtml(value){
-  return String(value||"").replace(/[&<>"']/g,function(ch){
-    return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[ch];
-  });
+var revision=0, more=document.getElementById("more");
+function clearSearch(){
+  revision++;
+  stopProgress();
+  more.replaceChildren();
+  results.replaceChildren();
+  status.textContent="输入书名开始搜索。";
+}
+platform.addEventListener("change",clearSearch);
+queryInput.addEventListener("input",clearSearch);
+function addLink(parent,label,url){
+  if(!/^https?:\/\//i.test(url))return;
+  var a=document.createElement("a");
+  a.href=url;
+  a.target="_blank";
+  a.rel="noopener noreferrer";
+  a.textContent=label+" ↗";
+  parent.appendChild(a);
+}
+function shortcuts(q){
+  more.replaceChildren();
+  var key=encodeURIComponent(q.replace(/^《|》$/g,""));
+  var isbn=/^(?:ISBN(?:-1[03])?[:： ]*)?[0-9Xx —–-]{10,}$/i.test(q);
+  var site=category==="all"?"all":platform.value;
+  if(!isbn && (category==="novels"||category==="all")){
+    if(site!=="ciweimao")addLink(more,"起点站内搜","https://m.qidian.com/search?kw="+key);
+    if(site!=="qidian")addLink(more,"刺猬猫站内搜","https://www.ciweimao.com/get-search-book-list/0-0-0-0-0-0/全部/"+key+"/1");
+  }
+  if(category==="books"||category==="all"){
+    if(isbn)key=q.replace(/^ISBN(?:-1[03])?/i,"").replace(/[^0-9Xx]/g,"");
+    addLink(more,"豆瓣搜书","https://search.douban.com/book/subject_search?search_text="+key);
+    addLink(more,"当当搜书","https://search.dangdang.com/?key="+key);
+  }
+  if(more.childElementCount)more.prepend("也可直接去平台搜索",document.createElement("br"));
 }
 function render(items){
   results.innerHTML="";
@@ -111,15 +143,15 @@ function render(items){
     var desc=document.createElement("div");
     desc.className="desc";
     desc.textContent=item.description||"";
-    var link=document.createElement("a");
-    link.href=item.url||"#";
-    link.target="_blank";
-    link.rel="noopener noreferrer";
-    link.textContent="打开来源 ↗";
     card.appendChild(source);card.appendChild(title);
     if(author.textContent)card.appendChild(author);
     if(desc.textContent)card.appendChild(desc);
-    card.appendChild(link);
+    (item.links||[item]).forEach(function(link){
+      var label=link.source;
+      if(label==="起点中文网"||label==="刺猬猫")label+=" · 作品页";
+      if(label==="微信读书")label+=" · 阅读";
+      addLink(card,label,link.url);
+    });
     results.appendChild(card);
   });
 }
@@ -149,18 +181,21 @@ function stopProgress(){
 async function runSearch(){
   var q=queryInput.value.trim();
   if(!q){status.textContent="请先输入书名或作者。";queryInput.focus();return;}
+  var id=++revision;
+  shortcuts(q);
   startProgress();
   results.innerHTML='<div class="empty">正在搜索，请稍候…</div>';
   try{
     var response=await fetch("/api/search",{method:"POST",headers:{"Content-Type":"application/json"},
-      body:JSON.stringify({query:q,category:category,platform:platform.value})});
+      body:JSON.stringify({query:q,category:category,platform:category==="all"?"all":platform.value})});
     if(!response.ok)throw new Error("服务器返回 "+response.status);
     var data=await response.json();
+    if(id!==revision)return;
     var seconds=((Date.now()-started)/1000).toFixed(1);
     stopProgress();
     render(data.results||[]);
     status.textContent="搜索完成：找到 "+(data.count||0)+" 条候选结果，用时 "+seconds+" 秒"+
-      ((data.errors&&data.errors.length)?"；"+data.errors.length+" 个来源暂不可用":"");
+      ((data.errors&&data.errors.length)?"，详见下方提示":"");
     if(data.errors&&data.errors.length){
       var note=document.createElement("div");
       note.className="meta";
@@ -168,6 +203,7 @@ async function runSearch(){
       results.appendChild(note);
     }
   }catch(error){
+    if(id!==revision)return;
     stopProgress();
     status.textContent="搜索暂时失败："+error.message;
     results.innerHTML='<div class="empty">请稍后重试；如果持续失败，请把这条提示发给我。</div>';
