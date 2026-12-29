@@ -411,3 +411,41 @@ class WebDiscoveryTests(unittest.TestCase):
             self.assertFalse(hits[0]['verified'])
             r.read.return_value='安全验证'.encode()
             self.assertEqual(main.discover('百度','人在方舟','','')[1],'需要验证')
+
+
+class MoreNovelTests(unittest.TestCase):
+    def test_zh_search(self):
+        import main
+        from unittest.mock import patch
+        book=dict(bookId=21,name='<font>新书</font>',authorName='作者')
+        with patch.object(main,'get_json',return_value={'code':0,'data':{'datas':{'list':[book]}}}):
+            result=main.merge_results(main.zongheng('新书'),'novels')
+            self.assertEqual(result[0]['links'][0]['reader'],'zh/21')
+            self.assertFalse(main.zongheng('无关'))
+
+    def test_zh_catalog(self):
+        import reader
+        page='<title>新书最新章节</title>作者：</i><a>作者</a>'
+        for cls,cid in [(' col-4',12),('vip col-4',13)]:
+            page+=f'<li class="{cls}"><a  href="https://book.zongheng.com/chapter/21/{cid}.html">章节</a>'
+        data=reader.parse_catalog('zh','21',page)
+        self.assertEqual([e['locked'] for e in data['entries']],[False,True])
+        self.assertEqual(data['author'],'作者')
+        self.assertEqual(reader.paragraphs('zh','<div class="content" data-prescription="0" data-decoder=""><p>故事</p></div>'),['故事'])
+        self.assertFalse(reader.paragraphs('zh','<div class="content" data-prescription="1"><p>订阅</p></div>'))
+
+    def test_new_channels(self):
+        import main,reader
+        self.assertEqual(reader.reader_key('https://book.sfacg.com/Novel/42/'),'sf/42')
+        self.assertEqual(reader.reader_key('https://www.shubl.com/book/book_detail/17'),'sd/17')
+        self.assertTrue({'sd','sf','zh'}<=set(dict(main.other_editions({},'ciweimao'))))
+
+    def test_inserted_notices(self):
+        import main
+        def edition(names):
+            return dict(title='新书',author='作者',entries=[dict(name=n,id=str(i),locked=False) for i,n in enumerate(names)])
+        a=edition(['开头','第二章 失踪的信','结尾'])
+        b=edition(['开头','请假','第2章 失踪的信','上架感言','结尾'])
+        self.assertEqual(main.equivalent_entry(a,'1',b)['id'],'2')
+        b['author']='另一个作者'
+        self.assertIsNone(main.equivalent_entry(a,'1',b))
