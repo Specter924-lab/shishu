@@ -30,6 +30,8 @@ from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+import reader
+from fastapi import Response
 from reader import reader_key, router
 
 app = FastAPI(title="拾书")
@@ -710,7 +712,7 @@ def home():
 
 @app.get("/health")
 def health():
-    return {"ok": True, "app": "shishu-search-v7"}
+    return {"ok": True, "app": "shishu-search-v8"}
 
 def snapshots(req: SearchRequest):
     query = unicodedata.normalize("NFKC", req.query).strip().strip("《》").strip()
@@ -802,3 +804,126 @@ def stream(req: SearchRequest):
     lines = (json.dumps(row, ensure_ascii=False) + "\n" for row in snapshots(req))
     return StreamingResponse(lines, media_type="application/x-ndjson",
                              headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+
+# A source may number chapters per volume, or count announcements as chapters.
+# Require unique matching headings, and context when numbering differs.
+def chapter_caption(label):
+    label = re.sub(r"^\s*第\s*[0-9０-９零〇一二三四五六七八九十百千万两兩]+\s*[章节回話话]\s*", "", label)
+    return normalize_text(label)
+
+
+def equivalent_entry(primary, cid, other):
+    for field in ("title", "author"):
+        wanted = normalize_text(primary.get(field, ""))
+        if not wanted or wanted != normalize_text(other.get(field, "")):
+            return None
+    src, dst = primary["entries"], other["entries"]
+    pos = next((i for i, entry in enumerate(src) if entry["id"] == cid), None)
+    if pos is None:
+        return None
+    target = chapter_caption(src[pos]["name"])
+    if not target:
+        return None
+    a = [chapter_caption(e["name"]) for e in src]
+    b = [chapter_caption(e["name"]) for e in dst]
+    if a.count(target) != 1 or b.count(target) != 1:
+        return None
+    idx = b.index(target)
+    if dst[idx]["locked"]:
+        return None
+    same = normalize_text(src[pos]["name"]) == normalize_text(dst[idx]["name"])
+    context = any(0 <= pos+d < len(a) and 0 <= idx+d < len(b)
+                  and a[pos+d] and a[pos+d] == b[idx+d] for d in (-1, 1))
+    if context or (same and pos == idx and len(target) >= 4):
+        return dst[idx]
+
+
+def alternate_candidate(source, cid, site, bid):
+    other = reader.catalog_for(site, bid)
+    row = equivalent_entry(source, cid, other)
+    if not row:
+        return None
+    doc = reader.chapter(site, bid, row["id"], Response())
+    if doc["locked"] or not doc["paragraphs"]:
+        return None
+    return {**doc, "source": other["source"], "name": row["name"]}
+
+
+def other_editions(source, site):
+    # Reuse loaded public catalogs first. Never accept a user-supplied URL.
+    title = source["title"]
+    author = normalize_text(source["author"])
+    wanted = normalize_text(title)
+    for (key, bid), cached in reader.recent_catalogs():
+        if key != site and normalize_text(cached["title"]) == wanted and normalize_text(cached["author"]) == author:
+            yield key, bid
+    for key in reader.SITES:
+        if key == site:
+            continue
+        fn = novels if key in ("ciweimao","qidian") else extra_novels
+        yield key, (fn, title, key)
+
+
+def resolve_edition(source, cid, site, candidate):
+    if isinstance(candidate, str):
+        return alternate_candidate(source, cid, site, candidate)
+    fn, title, key = candidate
+    try:
+        results = fn(title, key)
+    except requests.HTTPError as error:
+        parts = re.split(r"[，,。！!？?、：:;；\s]+", title)
+        if error.response is None or error.response.status_code != 404 or len(parts) < 2:
+            raise
+        results = fn(max(parts, key=len), key)
+    for row in results:
+        if normalize_text(row["title"]) != normalize_text(title):
+            continue
+        if row["authors"] and not any(normalize_text(a)==normalize_text(source["author"]) for a in row["authors"]):
+            continue
+        rid = reader_key(row["url"])
+        if rid and rid.startswith(site + "/"):
+            doc = alternate_candidate(source, cid, site, rid.split("/")[1])
+            if doc:
+                return doc
+    return None
+
+
+@app.get("/api/alternate/{site}/{bid}/{cid}")
+def alternate(site: str, bid: str, cid: str, response: Response):
+    response.headers["Cache-Control"] = "private, no-store"
+    source = reader.catalog_for(site, bid)
+    if not any(row["id"] == cid for row in source["entries"]):
+        raise HTTPException(404, "目录没有该章节")
+    if not normalize_text(source.get("author","")):
+        return {"paragraphs": [], "message":"未能核实作者，已停止自动匹配。"}
+    pending, attempted, failed = {}, set(), []
+    for key, candidate in other_editions(source, site):
+        if key in attempted:
+            continue
+        attempted.add(key)
+        gate = source_slot("alternate-" + key)
+        if not gate.acquire(blocking=False):
+            failed.append(reader.SITES[key][0])
+            continue
+        future = WORKERS.submit(resolve_edition, source, cid, key, candidate)
+        future.add_done_callback(lambda _, slot=gate: slot.release())
+        pending[future] = reader.SITES[key][0]
+    try:
+        for future in as_completed(tuple(pending), timeout=12):
+            label = pending.pop(future)
+            try:
+                doc = future.result()
+            except Exception:
+                failed.append(label)
+                continue
+            if doc:
+                return doc
+    except TimeoutError:
+        failed.extend(pending.values())
+    finally:
+        for future in pending:
+            future.cancel()
+    msg = f"已核对 {len(attempted)-len(failed)} 个其他平台，未找到可确认的同章公开正文。"
+    if failed:
+        msg += "未能核对：" + "、".join(failed) + "。"
+    return {"paragraphs": [], "message": msg}
