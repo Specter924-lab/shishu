@@ -1,0 +1,42 @@
+<!doctype html><html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#176b52"><meta name="apple-mobile-web-app-capable" content="yes">
+<link rel="manifest" href="/static/manifest.webmanifest"><title>拾书</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f7f3;color:#20332c;font:16px -apple-system,BlinkMacSystemFont,sans-serif}
+header{background:linear-gradient(135deg,#145b48,#278567);color:white;padding:26px 18px;border-radius:0 0 22px 22px}
+h1{margin:0 0 5px;font-size:25px}header p{margin:0;font-size:13px;opacity:.9}
+main{max-width:760px;margin:auto;padding:15px 13px 40px}.panel,.card{background:white;border:1px solid #e0e9e2;border-radius:16px;padding:13px;margin:10px 0}
+input,select{width:100%;padding:12px;border:1px solid #dce7df;border-radius:11px;background:#fff;font-size:16px;margin-bottom:9px;color:#20332c}
+button{border:0;border-radius:11px;padding:12px;background:#176b52;color:white;font-size:15px;width:100%}
+.tabs{display:flex;gap:7px;overflow:auto;margin:12px 0}.tab{white-space:nowrap;background:white;color:#20332c;border:1px solid #dce7df;width:auto;padding:9px 13px;border-radius:22px}.tab.active{background:#176b52;color:white}
+.card h3{font-size:16px;line-height:1.4;margin:4px 0 7px}.meta{font-size:12px;color:#687970}.desc{font-size:13px;line-height:1.5;color:#52635a;margin:7px 0}.source{font-size:11px;color:#38644e;background:#eef5ef;border-radius:20px;padding:4px 8px}
+a{color:#176b52;text-decoration:none;font-size:13px}.empty{text-align:center;color:#687970;padding:25px 8px}#status{font-size:12px;color:#687970;margin:10px 2px}
+small{display:block;color:#687970;line-height:1.5;margin-top:16px}
+</style></head><body>
+<header><h1>📚 拾书</h1><p>中文网文 · 网盘资源 · 出版图书搜索</p></header>
+<main><div class="panel">
+<input id="q" placeholder="输入书名、作者或 ISBN" enterkeyhint="search">
+<div class="tabs">
+<button class="tab active" data-cat="all">综合</button>
+<button class="tab" data-cat="novels">网文</button>
+<button class="tab" data-cat="netdisk">网盘</button>
+<button class="tab" data-cat="books">出版书</button>
+</div>
+<div id="platformWrap" style="display:none"><select id="platform">
+<option value="all">刺猬猫 + 起点</option><option value="ciweimao">刺猬猫 / 欢乐书客</option><option value="qidian">起点中文网</option>
+</select></div><button id="go">搜索</button></div>
+<div id="status">输入书名开始搜索。</div><div id="results"><div class="empty">等待搜索</div></div>
+<small>结果来自公开书目 API 和搜索引擎索引。网盘结果只是公开网页候选，请核实分享者授权和链接有效性。本工具不绕过登录、付费、提取码或 DRM 限制。</small></main>
+<script>
+let cat="all";document.querySelectorAll(".tab").forEach(b=>b.onclick=()=>{document.querySelectorAll(".tab").forEach(x=>x.classList.remove("active"));b.classList.add("active");cat=b.dataset.cat;document.querySelector("#platformWrap").style.display=["novels","netdisk"].includes(cat)?"block":"none"});
+const esc=s=>String(s||"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+async function run(){let q=document.querySelector("#q").value.trim();if(!q)return;let out=document.querySelector("#results"),st=document.querySelector("#status");out.innerHTML='<div class="empty">正在搜索，请稍候…</div>';st.textContent="搜索中";
+try{let r=await fetch("/api/search",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({query:q,category:cat,platform:document.querySelector("#platform").value})});let d=await r.json();out.innerHTML="";st.textContent="找到 "+d.count+" 条候选结果"+(d.errors.length?"；部分数据源暂不可用":"");
+if(!d.count){out.innerHTML='<div class="empty">没有找到结果，可以尝试作者名、别名或缩短书名。</div>';return}
+d.results.forEach(x=>{let el=document.createElement("div");el.className="card";el.innerHTML=\`<span class="source">\${esc(x.source)}</span><h3>\${esc(x.title)}</h3><div class="meta">\${esc((x.authors||[]).join("、"))}</div><div class="desc">\${esc(x.description)}</div><a href="\${esc(x.url)}" target="_blank" rel="noopener">打开来源 ↗</a>\`;out.appendChild(el)});
+if(d.errors.length){let e=document.createElement("div");e.className="meta";e.textContent="部分搜索源不可用："+d.errors.join("；");out.appendChild(e)}
+}catch(e){st.textContent="搜索失败";out.innerHTML='<div class="empty">暂时无法连接搜索服务，请稍后重试。</div>'}}
+document.querySelector("#go").onclick=run;document.querySelector("#q").addEventListener("keydown",e=>{if(e.key==="Enter")run()});
+if("serviceWorker"in navigator)navigator.serviceWorker.register("/static/sw.js").catch(()=>{});
+</script></main></body></html>
