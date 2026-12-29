@@ -6,7 +6,16 @@ from html import unescape
 from urllib.parse import quote, parse_qsl, urlencode
 import base64
 import json
-from fastapi.responses import StreamingResponse
+from fastapi.responses import StreamingResponse, RedirectResponse
+from opencc import OpenCC
+from functools import lru_cache
+
+# Titles only. Never modify the original text or source URLs.
+_t2s = OpenCC("t2s")
+@lru_cache(maxsize=4096)
+def simplified(value):
+    return _t2s.convert(value)
+
 from concurrent.futures import ThreadPoolExecutor, as_completed, Future, TimeoutError
 from threading import BoundedSemaphore, Lock
 from difflib import SequenceMatcher
@@ -81,7 +90,7 @@ def is_isbn(value):
 
 def normalize_text(value):
     value = unicodedata.normalize("NFKC", value or "").casefold()
-    return "".join(ch for ch in value if ch.isalnum())
+    return "".join(ch for ch in simplified(value) if ch.isalnum())
 
 def relevance(query, title):
     q, t = normalize_text(query), normalize_text(title)
@@ -119,6 +128,65 @@ def canonical_url(url):
     return urlunparse((parsed.scheme, host, path, "", urlencode(params), fragment))
 
 
+def reading_action(url):
+    """Resolve only known platform detail URLs. No arbitrary proxy targets."""
+    routes = [
+        (r'https://m\.qidian\.com/book/(\d+)/?', '首章', 'https://m.qidian.com/chapter/{}/0/'),
+        (r'https://www\.ciweimao\.com/book/(\d+)/?', '章节目录', 'https://www.ciweimao.com/chapter-list/{}/book_detail'),
+        (r'https://book\.qq\.com/book-detail/(\d+)/?', '首章', 'https://book.qq.com/book-read/{}/1'),
+        (r'https://book\.sfacg\.com/Novel/(\d+)/?', '章节目录', 'https://book.sfacg.com/Novel/{}/MainIndex/'),
+        (r'https://www\.shubl\.com/book/book_detail/(\d+)/?', '开始阅读', '/read/sd/{}'),
+        (r'https://www\.hongxiu\.com/book/(\d+)/?', '试读', '/read/hongxiu/{}'),
+        (r'https://www\.readnovel\.com/book/(\d+)/?', '试读', '/read/readnovel/{}'),
+    ]
+    for pattern, label, template in routes:
+        found = re.fullmatch(pattern, url)
+        if found:
+            return {"label": label, "href": template.format(found[1])}
+    if url.startswith("https://weread.qq.com/web/reader/"):
+        return {"label": "阅读", "href": url}
+    if url.startswith("https://zh.wikisource.org/wiki/"):
+        return {"label": "查看原文", "href": url}
+    return None
+
+
+@app.get("/read/{site}/{book_id}")
+def read_first(site: str, book_id: str):
+    if site not in ("sd", "hongxiu", "readnovel") or not re.fullmatch(r"[0-9]{1,20}", book_id):
+        raise HTTPException(404)
+    if site == "sd":
+        root = "https://www.shubl.com"
+        detail = root + "/book/book_detail/" + book_id
+        pattern = r"window\.open\('https://www\.shubl\.com(/chapter/book_chapter_detail/\d+)'\)[^>]*>\s*开始阅读"
+    else:
+        root = "https://www." + site + ".com"
+        detail = root + "/book/" + book_id
+        pattern = rf'data-firstchapterjumpurl="(/chapter/{book_id}/[0-9]+)"'
+    try:
+        page = requests.get(detail, headers=HEADERS, timeout=TIMEOUT, allow_redirects=False)
+        if page.status_code == 200:
+            first = re.search(pattern, page.content.decode("utf-8", "replace"))
+            if first:
+                return RedirectResponse(root + first[1], status_code=302)
+    except requests.RequestException:
+        pass
+    return RedirectResponse(detail, status_code=302)
+
+
+def wikisource(query):
+    data = get_json("https://zh.wikisource.org/w/rest.php/v1/search/title", {"q": query})
+    out = []
+    for page in data["pages"]:
+        title = simplified(page["title"])
+        if "/" in title or ":" in title:
+            continue
+        rank = match(query, title)
+        if rank and (rank == 1 or title.startswith(query + " (") or title.startswith(query + "（")):
+            url = "https://zh.wikisource.org/wiki/" + quote(page["key"], safe="")
+            out.append(make_result("中文维基文库", title, url, page.get("description") or "", score=rank+.09))
+    return out
+
+
 def merge_results(results, category):
     groups, urls = {}, {}
     for row in sorted(results, key=lambda r: -r.get("_score", 0)):
@@ -134,7 +202,12 @@ def merge_results(results, category):
         if row.get("files"):
             card["files"] = list({f["path"]: f for f in card.get("files", []) + row["files"]}.values())
         if url not in [link["url"] for link in card["links"]]:
-            card["links"].append({"source": row["source"], "url": url, "kind": kind, "record": bool(row.get("record"))})
+            link = {"source": row["source"], "url": url, "kind": kind, "record": bool(row.get("record"))}
+            if not link["record"]:
+                action = reading_action(url)
+                if action:
+                    link["read"] = action
+            card["links"].append(link)
         if row["source"] not in card["source"].split(" / "):
             card["source"] += " / " + row["source"]
         if not card["description"]:
@@ -142,7 +215,7 @@ def merge_results(results, category):
     for card in groups.values():
         card.pop("_score", None)
         card.pop("_kind", None)
-    return list(groups.values())[:40]
+    return list(groups.values())
 
 
 def google_book_isbns(info):
@@ -473,6 +546,7 @@ def search_books(query):
         jobs.append(("ISBN", search_books_isbn, clean_isbn(query)))
     else:
         jobs.extend([("古腾堡计划", editions, query), ("书格", niche, query, "shu"),
+                     ("中文维基文库", wikisource, query),
                      ("微信读书", weread, query, "books"),
                      ("Google Books", search_google_books_title, query),
                      ("Open Library", search_open_library_title, query)])
@@ -577,7 +651,7 @@ def home():
 
 @app.get("/health")
 def health():
-    return {"ok": True, "app": "shishu-search-v5"}
+    return {"ok": True, "app": "shishu-search-v6"}
 
 def snapshots(req: SearchRequest):
     query = unicodedata.normalize("NFKC", req.query).strip().strip("《》").strip()
@@ -588,6 +662,7 @@ def snapshots(req: SearchRequest):
         yield {"count": 0, "results": [], "errors": ["搜索词最多 100 个字符"]}
         return
 
+    query = simplified(query)
     category = req.category if req.category in ("all", "books", "novels", "netdisk", "downloads") else "all"
     platform = req.platform if req.platform in ("all", "ciweimao", "qidian", "sf", "sd", "small", *EXTRA) else "all"
     if category in ("all", "books") and re.fullmatch(r"(?i)(?:ISBN(?:-1[03])?[: ]*)?[0-9Xx —–-]+", query) and len(clean_isbn(query)) in (10, 13):
@@ -615,8 +690,8 @@ def snapshots(req: SearchRequest):
     def event(name, done):
         cards = merge_results(results, category)
         for card in cards:
-            card["exact"] = (card.get("title_match", False) or is_isbn(query)
-                             or normalize_text(query) == normalize_text(card["title"])
+            card["title_match"] = card.get("title_match", False) or normalize_text(query) == normalize_text(card["title"])
+            card["exact"] = (card["title_match"] or is_isbn(query)
                              or any(normalize_text(query) == normalize_text(a) for a in card["authors"]))
         cards.sort(key=lambda card: (not card["exact"], bool(card.get("record"))))
         return {"count": len(cards), "results": cards, "errors": list(dict.fromkeys(errors)),
