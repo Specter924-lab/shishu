@@ -88,7 +88,7 @@ tabs.forEach(function(button){
   button.addEventListener("click",function(){setCategory(button.getAttribute("data-cat"));});
 });
 
-var revision=0, more=document.getElementById("more");
+var liveStatus="", revision=0, more=document.getElementById("more");
 function clearSearch(){
   revision++;
   stopProgress();
@@ -124,12 +124,21 @@ function shortcuts(q){
   if(more.childElementCount)more.prepend("也可直接去平台搜索",document.createElement("br"));
 }
 function render(items){
+  var expanded=!!results.querySelector("details[open]");
   results.innerHTML="";
   if(!items.length){
     results.innerHTML='<div class="empty">没有找到结果。可以尝试作者名、作品别名或缩短书名。</div>';
     return;
   }
-  items.forEach(function(item){
+  var exact=items.filter(function(i){return i.exact}).length;
+  var limit=exact||5;
+  var extra=document.createElement("details");
+  extra.open=expanded;
+  var summary=document.createElement("summary");
+  summary.style.padding="14px 0";
+  summary.textContent="其他相关书名（"+(items.length-limit)+"）";
+  extra.appendChild(summary);
+  items.forEach(function(item,index){
     var card=document.createElement("article");
     card.className="card";
     var source=document.createElement("span");
@@ -152,11 +161,12 @@ function render(items){
       if(label==="微信读书")label+=" · 阅读";
       addLink(card,label,link.url);
     });
-    results.appendChild(card);
+    (index<limit?results:extra).appendChild(card);
   });
+  if(items.length>limit)results.appendChild(extra);
 }
 function startProgress(){
-  started=Date.now();progressStep=0;
+  liveStatus="";started=Date.now();progressStep=0;
   progress.classList.add("show");
   searchButton.disabled=true;
   searchButton.textContent="搜索中…";
@@ -169,7 +179,7 @@ function startProgress(){
   timer=setInterval(function(){
     var seconds=Math.floor((Date.now()-started)/1000);
     progressStep=(progressStep+1)%messages.length;
-    status.textContent=messages[progressStep]+"（已等待 "+seconds+" 秒）";
+    status.textContent=(liveStatus||messages[progressStep])+"（已等待 "+seconds+" 秒）";
   },1300);
 }
 function stopProgress(){
@@ -186,10 +196,32 @@ async function runSearch(){
   startProgress();
   results.innerHTML='<div class="empty">正在搜索，请稍候…</div>';
   try{
-    var response=await fetch("/api/search",{method:"POST",headers:{"Content-Type":"application/json"},
+    var streaming=!!(window.ReadableStream&&window.TextDecoder);
+    var response=await fetch(streaming?"/api/search/stream":"/api/search",{method:"POST",headers:{"Content-Type":"application/json"},
       body:JSON.stringify({query:q,category:category,platform:category==="all"?"all":platform.value})});
     if(!response.ok)throw new Error("服务器返回 "+response.status);
-    var data=await response.json();
+    var data;
+    if(streaming){
+      var reader=response.body.getReader(), decoder=new TextDecoder(), buffer="";
+      while(true){
+        var chunk=await reader.read();
+        if(id!==revision){reader.cancel();return;}
+        if(chunk.done)break;
+        buffer+=decoder.decode(chunk.value,{stream:true});
+        var lines=buffer.split("\n");
+        buffer=lines.pop();
+        lines.forEach(function(line){
+          if(!line)return;
+          data=JSON.parse(line);
+          if(data.total){
+            liveStatus="已查 "+data.done+"/"+data.total+" · "+data.source+" · 找到 "+data.count+" 条";
+            status.textContent=liveStatus;
+            if(data.count)render(data.results);
+          }
+        });
+      }
+      if(!data||data.done<data.total)throw new Error("连接中断");
+    }else data=await response.json();
     if(id!==revision)return;
     var seconds=((Date.now()-started)/1000).toFixed(1);
     stopProgress();
@@ -199,14 +231,14 @@ async function runSearch(){
     if(data.errors&&data.errors.length){
       var note=document.createElement("div");
       note.className="meta";
-      note.textContent="部分来源暂不可用："+data.errors.join("；");
+      note.textContent=data.errors.join(" · ");
       results.appendChild(note);
     }
   }catch(error){
     if(id!==revision)return;
     stopProgress();
     status.textContent="搜索暂时失败："+error.message;
-    results.innerHTML='<div class="empty">请稍后重试；如果持续失败，请把这条提示发给我。</div>';
+    if(!results.querySelector("article"))results.innerHTML='<div class="empty">请稍后重试；如果持续失败，请把这条提示发给我。</div>';
   }
 }
 searchButton.addEventListener("click",runSearch);
