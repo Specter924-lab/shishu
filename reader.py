@@ -11,6 +11,9 @@ from fastapi import APIRouter, HTTPException, Response
 
 router = APIRouter()
 SITES = {
+    "zh": ("纵横中文网", "https://book.zongheng.com/showchapter/{}.html", "https://book.zongheng.com/chapter/{bid}/{cid}.html"),
+    "sd": ("书耽", "https://www.shubl.com/book/book_detail/{}", "https://www.shubl.com/chapter/book_chapter_detail/{cid}"),
+    "sf": ("菠萝包轻小说", "https://book.sfacg.com/Novel/{}/MainIndex/", "https://book.sfacg.com/Novel/{bid}/{volume}/{cid}/"),
     "ciweimao": ("刺猬猫", "https://mip.ciweimao.com/book/{}", "https://mip.ciweimao.com/chapter/{cid}"),
     "qidian": ("起点中文网", "https://m.qidian.com/book/{}/catalog/", "https://m.qidian.com/chapter/{bid}/{cid}/"),
     "qq": ("QQ阅读", "https://book.qq.com/book-chapter/{}", "https://book.qq.com/book-read/{bid}/{cid}"),
@@ -18,6 +21,8 @@ SITES = {
     "readnovel": ("小说阅读网", "https://www.readnovel.com/book/{}", "https://www.readnovel.com/chapter/{bid}/{cid}"),
 }
 PATHS = {
+    "www.shubl.com": ("sd", "book/book_detail"),
+    "book.sfacg.com": ("sf", "Novel"),
     "www.ciweimao.com": ("ciweimao", "book"),
     "m.qidian.com": ("qidian", "book"),
     "book.qq.com": ("qq", "book-detail"),
@@ -32,6 +37,9 @@ _slots = BoundedSemaphore(6)
 
 def reader_key(url):
     parsed = urlparse(url)
+    if parsed.scheme == "https" and parsed.netloc == "book.zongheng.com":
+        book = re.fullmatch(r"/book/([0-9]{1,20})\.html", parsed.path)
+        return "zh/"+book[1] if book else None
     site, prefix = PATHS.get(parsed.hostname, ("", ""))
     found = re.fullmatch(rf"/{prefix}/([0-9]{{1,20}})/?", parsed.path)
     if found and site and parsed.scheme == "https":
@@ -73,6 +81,13 @@ def parse_catalog(site, bid, html):
         title = title.split("最新章节")[0]
     pattern = (r'<p class="author">([^<]*?)\s*著\s*/' if site == "ciweimao"
                else r'property="og:novel:author" content="([^"]+)"')
+    if site == "zh":
+        pattern = r'作者：</i>\s*<a[^>]*>([^<]+)</a>'
+    elif site == "sd":
+        pattern = r'<title>[^<]*?最新章节\(([^)]+)\)'
+    elif site == "sf":
+        title = title.split("目录列表")[0]
+        pattern = r'<meta name="author" content="([^"]+)"'
     author = re.search(pattern, html)
     entries = {}
     def add(cid, label, locked):
@@ -80,7 +95,21 @@ def parse_catalog(site, bid, html):
         if label:
             entries[cid] = {"id": cid, "name": label, "locked": locked}
 
-    if site == "ciweimao":
+    if site == "zh":
+        for cls,cid,label in re.findall(rf'<li class="([^"]*)">\s*<a\s+href="https://book\.zongheng\.com/chapter/{bid}/(\d+)\.html"[^>]*>(.*?)</a>',html,re.S):
+            add(cid,label,cls.strip()!="col-4")
+    elif site == "sd":
+        for block in html.split('<span class="chapter_item">')[1:]:
+            block=block.split('</span>',1)[0]
+            item=re.search(r'<a href="https://www\.shubl\.com/chapter/book_chapter_detail/(\d+)"[^>]*>(.*?)</a>',block,re.S)
+            if item:
+                add(item[1],item[2],bool(re.search(r'\b(lock|vip)\b',block,re.I)))
+    elif site == "sf":
+        for volume,cid,label,cls in re.findall(rf'<a href="/Novel/{bid}/(\d+)/(\d+)/" title="([^"]+)" class="([^"]*)"',html):
+            add(cid,label,bool(cls.strip()))
+            if cid in entries:
+                entries[cid]["volume"]=volume
+    elif site == "ciweimao":
         for cid, raw in re.findall(r'<li[^>]*>\s*<a href="https://mip\.ciweimao\.com/chapter/([0-9]+)"[^>]*>(.*?)</a>', html, re.S):
             add(cid, raw, "icon-lock" in raw)
     elif site == "qidian":
@@ -113,6 +142,14 @@ def catalog_for(site, bid, refresh=False):
             _cache.move_to_end(key)
             return cached[1]
     data = parse_catalog(site, bid, fetch(SITES[site][1].format(bid)))
+    if site=="sf" and not data["author"]:
+        try:
+            page=fetch(f"https://book.sfacg.com/Novel/{bid}/")
+            meta=re.search(r'<meta name="keywords" content="([^"]+)">',page)
+            if meta and meta[1].startswith(data["title"]+","):
+                data["author"]=plain(meta[1][len(data["title"])+1:])
+        except HTTPException:
+            pass
     with _lock:
         _cache[key] = monotonic(), data
         _cache.move_to_end(key)
@@ -122,11 +159,15 @@ def catalog_for(site, bid, refresh=False):
 
 
 def paragraphs(site, html):
-    if site == "qidian":
+    if site == "zh":
+        pattern = r'<div class="content" data-prescription="0" data-decoder="">(.*?)</div>'
+    elif site == "sf":
+        pattern = r'<div [^>]*id="ChapterBody"[^>]*>(.*?)</div>'
+    elif site == "qidian":
         if not re.search(r'"vipStatus"\s*:\s*0\b', html):
             return []
         pattern = r'<main id="c-[0-9]+"[^>]*>(.*?)</main>'
-    elif site == "ciweimao":
+    elif site in ("ciweimao","sd"):
         pattern = r'<div class="read-bd" id="J_BookRead">(.*?)</div>'
     elif site == "qq":
         pattern = r'<div id="article" class="chapter-content isTxt"[^>]*>(.*?)</div>'
@@ -160,7 +201,7 @@ def chapter(site: str, bid: str, cid: str, response: Response):
     entry = next((row for row in data["entries"] if row["id"] == cid), None)
     if not entry:
         raise HTTPException(404, "目录中没有这章，请刷新目录")
-    url = SITES[site][2].format(bid=bid, cid=cid)
+    url = SITES[site][2].format(bid=bid, cid=cid, volume=entry.get("volume",""))
     response.headers["Cache-Control"] = "private, no-store"
     if entry["locked"]:
         return {"locked": True, "url": url, "paragraphs": []}
