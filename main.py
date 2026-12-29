@@ -7,7 +7,8 @@ from urllib.parse import quote, parse_qsl, urlencode
 import base64
 import json
 from fastapi.responses import StreamingResponse
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor, as_completed, Future, TimeoutError
+from threading import BoundedSemaphore, Lock
 from difflib import SequenceMatcher
 from html.parser import HTMLParser
 import re
@@ -24,6 +25,19 @@ app = FastAPI(title="拾书")
 app.mount("/static", StaticFiles(directory="static"), name="static")
 
 TIMEOUT = (2, 3)
+SEARCH_LIMIT = 6.5
+WORKERS = ThreadPoolExecutor(max_workers=32)
+SLOTS = {}
+SLOT_LOCK = Lock()
+
+
+def source_slot(name):
+    with SLOT_LOCK:
+        if name not in SLOTS:
+            SLOTS[name] = BoundedSemaphore(4)
+        return SLOTS[name]
+
+
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (compatible; Shishu/2.0; +https://github.com/Specter924-lab/shishu)",
     "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.5"
@@ -120,7 +134,7 @@ def merge_results(results, category):
         if row.get("files"):
             card["files"] = list({f["path"]: f for f in card.get("files", []) + row["files"]}.values())
         if url not in [link["url"] for link in card["links"]]:
-            card["links"].append({"source": row["source"], "url": url})
+            card["links"].append({"source": row["source"], "url": url, "kind": kind, "record": bool(row.get("record"))})
         if row["source"] not in card["source"].split(" / "):
             card["source"] += " / " + row["source"]
         if not card["description"]:
@@ -465,14 +479,74 @@ def search_books(query):
     return jobs
 
 
+EXTRA = {"qq": ("QQ阅读", "book.qq.com"),
+         "hongxiu": ("红袖读书", "www.hongxiu.com"),
+         "readnovel": ("小说阅读网", "www.readnovel.com")}
+
+
+def extra_novels(query, key):
+    label, host = EXTRA[key]
+    root = "https://" + host
+    suffix = "/book-search/" if key == "qq" else "/search?kw="
+    page = fetch_html(root + suffix + quote(query, safe=""))
+    if not re.search(r"<title>[^<]*(QQ阅读|红袖|小说阅读网)", page):
+        raise ValueError("Unexpected search response")
+    out = []
+    if key == "qq":
+        chunks = re.split(r'<a title="([^"]+)" href="//book\.qq\.com(/book-detail/\d+)"', page)
+        records = zip(chunks[1::3], chunks[2::3], chunks[3::3])
+        author_re = r'<a href="//book\.qq\.com/book-writer/[^"]*"[^>]*>(.*?)</a>'
+    else:
+        chunks = re.split(r'<h4>\s*<a href="(/book/\d+)"[^>]*>(.*?)</a>\s*</h4>', page, flags=re.S)
+        records = zip(chunks[2::3], chunks[1::3], chunks[3::3])
+        author_re = r'<a [^>]*class="name[^"]*"[^>]*>(.*?)</a>'
+    for raw, path, block in records:
+        title = unescape(re.sub(r"<[^>]+>", "", raw)).strip()
+        author = re.search(author_re, block, re.S)
+        authors = [unescape(re.sub(r"<[^>]+>", "", author[1])).strip()] if author else []
+        rank = match(query, title, authors)
+        if rank:
+            out.append(make_result(label, title, root + path, "", authors, rank + .01))
+    return out
+
+
+# Keep book records separate from live reading links.
+def novel_catalog(query):
+    rows = []
+    for item in douban(query):
+        if normalize_text(item["title"]) == normalize_text(query):
+            item.update(source="豆瓣书目", _score=.85, record=True)
+            rows.append(item)
+    return rows
+
+
+def indexed_novels(query, platform):
+    host = "ciweimao.com" if platform == "ciweimao" else "qidian.com"
+    rows = []
+    for _, title, url in search_engine("Bing", f'site:{host}/book/ "{query}"'):
+        parsed = urlparse(url)
+        if not host_matches(parsed.hostname, (host,)) or not re.fullmatch(r"/book/\d+/?", parsed.path):
+            continue
+        if len(normalize_text(query)) < 2 or normalize_text(query) not in normalize_text(title):
+            continue
+        rows.append(make_result("网页索引 · 未核验", title, url, "仅有索引记录，原链接可能已失效。", score=.55))
+        rows[-1]["record"] = True
+    return rows
+
+
 def search_novels(query, platform):
     jobs = [(label, novels, query, key) for key,label in
             [("qidian", "起点"), ("ciweimao", "刺猬猫")] if platform in ("all", key)]
     for key, label in (("sf", "菠萝包轻小说"), ("sd", "书耽")):
         if platform in ("all", "small", key):
             jobs.append((label, niche, query, key))
+    for key, (label, _) in EXTRA.items():
+        if platform in ("all", key):
+            jobs.append((label, extra_novels, query, key))
     if platform == "all":
         jobs.append(("微信读书", weread, query, "novels"))
+    if platform in ("qidian", "ciweimao"):
+        jobs.append(("网页索引", indexed_novels, query, platform))
     return jobs
 
 
@@ -503,7 +577,7 @@ def home():
 
 @app.get("/health")
 def health():
-    return {"ok": True, "app": "shishu-search-v4"}
+    return {"ok": True, "app": "shishu-search-v5"}
 
 def snapshots(req: SearchRequest):
     query = unicodedata.normalize("NFKC", req.query).strip().strip("《》").strip()
@@ -515,7 +589,7 @@ def snapshots(req: SearchRequest):
         return
 
     category = req.category if req.category in ("all", "books", "novels", "netdisk", "downloads") else "all"
-    platform = req.platform if req.platform in ("all", "ciweimao", "qidian", "sf", "sd", "small") else "all"
+    platform = req.platform if req.platform in ("all", "ciweimao", "qidian", "sf", "sd", "small", *EXTRA) else "all"
     if category in ("all", "books") and re.fullmatch(r"(?i)(?:ISBN(?:-1[03])?[: ]*)?[0-9Xx —–-]+", query) and len(clean_isbn(query)) in (10, 13):
         category = "books"
         query = clean_isbn(query)
@@ -532,30 +606,54 @@ def snapshots(req: SearchRequest):
             sources = search_books(query)
         elif kind == "novels":
             sources = search_novels(query, platform)
+            if category == "novels" and platform == "all" and not is_isbn(query):
+                sources.append(("豆瓣书目", novel_catalog, query))
         else:
             sources = [("公开网盘", search_netdisk, query, platform)]
         jobs.extend((kind, *source) for source in sources)
 
-    with ThreadPoolExecutor(max_workers=8) as pool:
-        pending = {pool.submit(fn, *args): (kind, name)
-                   for kind, name, fn, *args in jobs}
-        for done, future in enumerate(as_completed(pending), 1):
-            kind, name = pending[future]
+    def event(name, done):
+        cards = merge_results(results, category)
+        for card in cards:
+            card["exact"] = (card.get("title_match", False) or is_isbn(query)
+                             or normalize_text(query) == normalize_text(card["title"])
+                             or any(normalize_text(query) == normalize_text(a) for a in card["authors"]))
+        cards.sort(key=lambda card: (not card["exact"], bool(card.get("record"))))
+        return {"count": len(cards), "results": cards, "errors": list(dict.fromkeys(errors)),
+                "done": done, "total": len(jobs), "source": name}
+
+    pending = {}
+    for kind, name, fn, *args in jobs:
+        slot = source_slot(name)
+        if not slot.acquire(blocking=False):
+            future = Future()
+            future.set_exception(RuntimeError("source busy"))
+        else:
+            future = WORKERS.submit(fn, *args)
+            future.add_done_callback(lambda _, gate=slot: gate.release())
+        pending[future] = (kind, name)
+
+    try:
+        for future in as_completed(tuple(pending), timeout=SEARCH_LIMIT):
+            kind, name = pending.pop(future)
             try:
                 value = future.result()
                 if isinstance(value, tuple):
                     value, warnings = value
                     errors.extend(warnings)
-                results.extend(dict(row, _kind=kind) for row in value)
+                for row in value:
+                    if canonical_url(row["url"]):
+                        results.append(dict(row, _kind=kind))
             except Exception:
                 errors.append(name + "暂不可用")
-            cards = merge_results(results, category)
-            for card in cards:
-                card["exact"] = (card.get("title_match", False) or is_isbn(query) or normalize_text(query) == normalize_text(card["title"])
-                                 or any(normalize_text(query) == normalize_text(a) for a in card["authors"]))
-            cards.sort(key=lambda card: not card["exact"])
-            yield {"count": len(cards), "results": cards, "errors": list(dict.fromkeys(errors)),
-                   "done": done, "total": len(jobs), "source": name}
+            yield event(name, len(jobs) - len(pending))
+    except TimeoutError:
+        for _, name in pending.values():
+            errors.append(name + "超时")
+        yield event("已跳过慢速来源", len(jobs))
+    finally:
+        for future in pending:
+            future.cancel()
 
 
 @app.post("/api/search")
