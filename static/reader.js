@@ -171,13 +171,16 @@ async function checkOther(ratio){
   alternativeLinks.replaceChildren();
   const ctl=request();
   const row=data.entries[index];
+  const web=document.createElement("div");
+  alternativeLinks.appendChild(web);
+  window.searchWeb(web,data.title,data.author||"",row.name,ctl.signal);
   $("checkOther").hidden=true;
   $("retryRead").hidden=true;
   $("rMessage").textContent=(row.locked?"🔒 原站已锁定。":"原站未返回正文。")+"正在核对其他平台的作者、书名和章节…";
   try{
     const doc=await get("/api/alternate/"+key+"/"+row.id,ctl);
     if(ctl!==currentRequest)return;
-    if(doc.paragraphs.length){showBody(doc,ratio);return;}
+    if(doc.paragraphs.length){web.remove();ctl.abort();showBody(doc,ratio);return;}
     $("rMessage").textContent=(row.locked?"🔒 原站已锁定。":"")+doc.message;
     if(doc.checks?.length){
       const panel=document.createElement("details");
@@ -208,9 +211,6 @@ async function checkOther(ratio){
     if(ctl!==currentRequest)return;
     $("rMessage").textContent="未能完成跨站核对，请稍后重试。";
   }
-  const web=document.createElement("div");
-  alternativeLinks.appendChild(web);
-  window.searchWeb(web,data.title,data.author||"",row.name);
   $("checkOther").hidden=false;
   $("retryRead").hidden=!!row.locked;
 }
@@ -275,7 +275,7 @@ async function loadBook(id,refresh=false){
   }catch(e){if(ctl===currentRequest)errorMsg(e);}
 }
 function route(){
-  const m=location.hash.match(/^#read\/((?:pg|ciweimao|qq|qidian|hongxiu|readnovel)\/\d{1,20})$/);
+  const m=location.hash.match(/^#read\/((?:pg|zh|sf|sd|ciweimao|qq|qidian|hongxiu|readnovel)\/\d{1,20})$/);
   if(m){loadBook(m[1]);return;}
   save();ready=false;
   currentRequest?.abort();currentRequest=null;data=null;
