@@ -30,13 +30,19 @@ button:disabled{opacity:.65}
 .card h3{font-size:16px;line-height:1.4;margin:7px 0}
 .meta{font-size:12px;color:#687970}.desc{font-size:13px;line-height:1.5;color:#52635a;margin:7px 0}
 .source{font-size:11px;color:#38644e;background:#eef5ef;border-radius:20px;padding:4px 8px}
-article a,#more a{display:inline-block;padding:11px;background:#eef5ef;border-radius:10px;margin:4px 6px 0 0}a{color:#176b52;text-decoration:none;font-size:13px}
+article a{display:inline-block;padding:11px;background:#eef5ef;border-radius:10px;margin:4px 6px 0 0}a{color:#176b52;text-decoration:none;font-size:13px}
 .empty{text-align:center;color:#687970;padding:25px 8px}
 small{display:block;color:#687970;line-height:1.5;margin-top:16px}
+.tabs{display:grid;grid-template-columns:repeat(5,1fr);gap:4px}
+.tab{padding:10px 0;font-size:14px}
+article a.download{background:#176b52;color:white;font-weight:600}
+article h3 a{background:transparent;padding:4px 0;margin:0;font-size:17px}
+.card{overflow-wrap:anywhere}
+#hint{font-size:13px;color:#52635a;margin-bottom:12px}
 </style>
 </head>
 <body>
-<header><h1>📚 拾书</h1><p>中文网文 · 网盘资源 · 出版图书搜索</p></header>
+<header><h1>📚 拾书</h1><p>中文网文 · 书格古籍 · EPUB 与 TXT 下载</p></header>
 <main>
 <div class="panel">
 <input id="q" placeholder="输入书名、作者或 ISBN（ISBN 将精确匹配）" enterkeyhint="search">
@@ -45,21 +51,28 @@ small{display:block;color:#687970;line-height:1.5;margin-top:16px}
 <button type="button" class="tab" data-cat="novels" aria-pressed="false">网文</button>
 <button type="button" class="tab" data-cat="netdisk" aria-pressed="false">网盘</button>
 <button type="button" class="tab" data-cat="books" aria-pressed="false">出版书</button>
+<button type="button" class="tab" data-cat="downloads" aria-pressed="false">下载</button>
 </div>
 <div id="platformWrap" hidden>
 <select id="platform" aria-label="网文平台">
 <option value="all">全部平台</option>
 <option value="ciweimao">刺猬猫 / 欢乐书客</option>
 <option value="qidian">起点中文网</option>
+<optgroup id="niche" label="小站">
+<option value="small">只搜小站</option>
+<option value="sf">菠萝包轻小说</option>
+<option value="sd">书耽</option>
+</optgroup>
 </select>
 </div>
+<div id="hint" hidden>可搜简繁体中文书名，如《西游记》。iPhone 下载 EPUB 后，可在“文件”中打开并分享至“图书”。</div>
 <button id="go" type="button">搜索</button>
 </div>
 <div id="status" aria-live="polite">输入书名开始搜索。</div>
 <div id="progress" class="progress"><span></span></div>
-<div id="more" class="meta"></div>
+
 <div id="results"><div class="empty">等待搜索</div></div>
-<small>出版书 ISBN 使用书目 API 精确匹配，不再用普通网页结果冒充书目。网文仅保留起点/刺猬猫站内结果；网盘结果仅为公开网页候选，请核实授权和有效性。本工具不绕过登录、付费、提取码或 DRM 限制。</small>
+<small>下载收录古腾堡计划中文文本，含分卷。请按所在地版权规定使用。网文点书名查看原文，登录和付费要求以书站为准。</small>
 </main>
 <script>
 (function(){
@@ -77,6 +90,11 @@ var timer=null, started=0, progressStep=0;
 function setCategory(next){
   if(category!==next)clearSearch();
   category=next;
+  var downloads=next==="downloads";
+  document.getElementById("hint").hidden=!downloads;
+  document.getElementById("niche").disabled=next!=="novels";
+  if(next!=="novels"&&["sf","sd","small"].includes(platform.value))platform.value="all";
+  queryInput.placeholder=downloads?"输入可下载的中文书名":"输入书名、作者或 ISBN";
   tabs.forEach(function(button){
     var selected=button.getAttribute("data-cat")===category;
     button.classList.toggle("active",selected);
@@ -88,11 +106,11 @@ tabs.forEach(function(button){
   button.addEventListener("click",function(){setCategory(button.getAttribute("data-cat"));});
 });
 
-var liveStatus="", revision=0, more=document.getElementById("more");
+var liveStatus="", revision=0;
 function clearSearch(){
   revision++;
   stopProgress();
-  more.replaceChildren();
+
   results.replaceChildren();
   status.textContent="输入书名开始搜索。";
 }
@@ -107,27 +125,11 @@ function addLink(parent,label,url){
   a.textContent=label+" ↗";
   parent.appendChild(a);
 }
-function shortcuts(q){
-  more.replaceChildren();
-  var key=encodeURIComponent(q.replace(/^《|》$/g,""));
-  var isbn=/^(?:ISBN(?:-1[03])?[:： ]*)?[0-9Xx —–-]{10,}$/i.test(q);
-  var site=category==="all"?"all":platform.value;
-  if(!isbn && (category==="novels"||category==="all")){
-    if(site!=="ciweimao")addLink(more,"起点站内搜","https://m.qidian.com/search?kw="+key);
-    if(site!=="qidian")addLink(more,"刺猬猫站内搜","https://www.ciweimao.com/get-search-book-list/0-0-0-0-0-0/全部/"+key+"/1");
-  }
-  if(category==="books"||category==="all"){
-    if(isbn)key=q.replace(/^ISBN(?:-1[03])?/i,"").replace(/[^0-9Xx]/g,"");
-    addLink(more,"豆瓣搜书","https://search.douban.com/book/subject_search?search_text="+key);
-    addLink(more,"当当搜书","https://search.dangdang.com/?key="+key);
-  }
-  if(more.childElementCount)more.prepend("也可直接去平台搜索",document.createElement("br"));
-}
 function render(items){
   var expanded=!!results.querySelector("details[open]");
   results.innerHTML="";
   if(!items.length){
-    results.innerHTML='<div class="empty">没有找到结果。可以尝试作者名、作品别名或缩短书名。</div>';
+    results.innerHTML=category==="downloads"?'<div class="empty">暂未收录这本书的下载版。可切换到网文或出版书查看作品页。</div>':'<div class="empty">没有找到结果。可以尝试作品别名或缩短书名。</div>';
     return;
   }
   var exact=items.filter(function(i){return i.exact}).length;
@@ -143,9 +145,9 @@ function render(items){
     card.className="card";
     var source=document.createElement("span");
     source.className="source";
-    source.textContent=item.source||"搜索结果";
+    source.textContent=(item.links||[item])[0].source||"搜索结果";
     var title=document.createElement("h3");
-    title.textContent=item.title||"未提供标题";
+    addLink(title,item.title||"未提供标题",item.url);
     var author=document.createElement("div");
     author.className="meta";
     author.textContent=(item.authors||[]).join("、");
@@ -155,11 +157,17 @@ function render(items){
     card.appendChild(source);card.appendChild(title);
     if(author.textContent)card.appendChild(author);
     if(desc.textContent)card.appendChild(desc);
+    (item.files||[]).forEach(function(file){
+      if(!/^\/download\/\d+\/(epub|txt)$/.test(file.path))return;
+      var a=document.createElement("a");
+      a.className="download";
+      a.href=file.path;
+      a.textContent="下载 "+file.type.toUpperCase();
+      card.appendChild(a);
+    });
     (item.links||[item]).forEach(function(link){
-      var label=link.source;
-      if(label==="起点中文网"||label==="刺猬猫")label+=" · 作品页";
-      if(label==="微信读书")label+=" · 阅读";
-      addLink(card,label,link.url);
+      if(link.url===item.url||!link.source.startsWith("公开分享"))return;
+      addLink(card,link.source,link.url);
     });
     (index<limit?results:extra).appendChild(card);
   });
@@ -192,7 +200,7 @@ async function runSearch(){
   var q=queryInput.value.trim();
   if(!q){status.textContent="请先输入书名或作者。";queryInput.focus();return;}
   var id=++revision;
-  shortcuts(q);
+
   startProgress();
   results.innerHTML='<div class="empty">正在搜索，请稍候…</div>';
   try{
