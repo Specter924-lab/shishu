@@ -71,6 +71,9 @@ def parse_catalog(site, bid, html):
         title = title.split("_")[0]
     else:
         title = title.split("最新章节")[0]
+    pattern = (r'<p class="author">([^<]*?)\s*著\s*/' if site == "ciweimao"
+               else r'property="og:novel:author" content="([^"]+)"')
+    author = re.search(pattern, html)
     entries = {}
     def add(cid, label, locked):
         label = plain(label)
@@ -96,7 +99,7 @@ def parse_catalog(site, bid, html):
                 add(cid, label, locked or "iconfont" in tail)
     if not entries:
         raise HTTPException(502, "暂时读不到目录，试试原站或备用来源")
-    return {"title": title, "source": SITES[site][0], "url": SITES[site][1].format(bid),
+    return {"title": title, "author": plain(author[1]) if author else "", "source": SITES[site][0], "url": SITES[site][1].format(bid),
             "entries": list(entries.values())}
 
 
@@ -163,3 +166,7 @@ def chapter(site: str, bid: str, cid: str, response: Response):
         return {"locked": True, "url": url, "paragraphs": []}
     lines = paragraphs(site, fetch(url))
     return {"url": url, "paragraphs": lines, "locked": False}
+
+def recent_catalogs():
+    with _lock:
+        return [(key, data) for key, (stamp, data) in reversed(_cache.items()) if monotonic()-stamp < 300]
