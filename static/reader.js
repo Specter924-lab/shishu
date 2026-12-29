@@ -165,7 +165,10 @@ function showBody(doc,ratio){
   $("rMessage").textContent=doc.source?"本章来自"+doc.source+" · "+doc.name+"，下一章仍按原目录查找。":"";
   ready=true;controls();moveTo(ratio);save();
 }
+const alternativeLinks=document.createElement("div");
+$("rMessage").after(alternativeLinks);
 async function checkOther(ratio){
+  alternativeLinks.replaceChildren();
   const ctl=request();
   const row=data.entries[index];
   $("checkOther").hidden=true;
@@ -176,6 +179,16 @@ async function checkOther(ratio){
     if(ctl!==currentRequest)return;
     if(doc.paragraphs.length){showBody(doc,ratio);return;}
     $("rMessage").textContent=(row.locked?"🔒 原站已锁定。":"")+doc.message;
+    for(const link of doc.links||[]){
+      if(!link.url.startsWith("https://"))continue;
+      const a=document.createElement("a");
+      a.textContent=link.source+" · 需到原站查看 ↗";
+      a.href=link.url;
+      a.target="_blank";
+      a.rel="noopener noreferrer";
+      a.style.display="block";
+      alternativeLinks.appendChild(a);
+    }
   }catch(e){
     if(ctl!==currentRequest)return;
     $("rMessage").textContent="未能完成跨站核对，请稍后重试。";
@@ -190,6 +203,7 @@ async function loadChapter(n,ratio=0){
   ready=false;
   const ctl=request();
   $("checkOther").hidden=true;
+  alternativeLinks.replaceChildren();
   index=n;
   const row=data.entries[n];
   $("byline").textContent=data.source+"　·　"+(n+1)+" / "+data.entries.length;
@@ -218,6 +232,7 @@ $("prevRead").onclick=()=>loadChapter(index-1);
 $("nextEnd").onclick=$("nextRead").onclick=()=>loadChapter(index+1);
 $("retryRead").onclick=()=>data?loadChapter(index):loadBook(key,true);
 async function loadBook(id,refresh=false){
+  alternativeLinks.replaceChildren();
   save();ready=false;key=id;index=-1;data=null;
   const ctl=request();
   if(!book.open)book.showModal();
