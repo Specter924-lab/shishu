@@ -741,7 +741,7 @@ def home():
 
 @app.get("/health")
 def health():
-    return {"ok": True, "app": "shishu-search-v9"}
+    return {"ok": True, "app": "shishu-search-v10"}
 
 def snapshots(req: SearchRequest):
     query = unicodedata.normalize("NFKC", req.query).strip().strip("《》").strip()
@@ -1000,3 +1000,170 @@ def alternate(site: str, bid: str, cid: str, response: Response):
     if complete < len(checks):
         msg += "有渠道未完整返回，可稍后重试。"
     return {"paragraphs": [], "message": msg, "links": links, "checks": checks}
+
+
+# Independent HTML discovery. Only engine results can be fetched, never a client URL.
+import ipaddress
+import socket
+import urllib3
+from urllib.robotparser import RobotFileParser
+from time import monotonic
+from fastapi import Query
+
+_WEB = {
+    "百度": "https://www.baidu.com/s?wd=",
+    "必应": "https://www.bing.com/search?q=",
+    "DuckDuckGo": "https://html.duckduckgo.com/html/?q=",
+    "维基文库": "https://zh.wikisource.org/w/index.php?fulltext=1&search=",
+}
+_web_pool = ThreadPoolExecutor(max_workers=12)
+_web_slots = BoundedSemaphore(3)
+_web_cache = {}
+_web_lock = Lock()
+
+
+def web_items(engine, html):
+    if engine == "百度":
+        for part in re.split(r'\bmu="', html)[1:]:
+            h = re.search(r'<h3\b[^>]*>(.*?)</h3>', part, re.S)
+            if h:
+                yield unescape(part.split('"')[0]), unescape(re.sub('<[^>]+>', '', h[1]))
+    elif engine == "维基文库":
+        for url, label in re.findall(r'mw-search-result-heading">\s*<a href="(/wiki/[^"]+)"[^>]*>(.*?)</a>', html, re.S):
+            yield "https://zh.wikisource.org"+unescape(url), unescape(re.sub('<[^>]+>', '', label))
+    else:
+        parser = LinkParser()
+        parser.feed(html)
+        for item in parser.items:
+            yield unwrap_url(item["url"]), item["title"]
+
+
+def web_url(url):
+    if len(url)>1600 or re.search(r'[\s\\\x00-\x1f]',url):
+        return
+    p = urlparse(url)
+    if p.scheme != "https" or not re.fullmatch(r'(?:[a-z0-9-]{1,63}\.)+[a-z]{2,24}',p.netloc.lower()):
+        return
+    if host_matches(p.hostname, ("bing.com","baidu.com","duckduckgo.com","localhost","internal","local","onrender.com")):
+        return
+    if p.path.startswith("//") or re.search(r'\.(exe|zip|apk|dmg|rar|js|pdf|msi|iso|mobileconfig)$',p.path,re.I):
+        return
+    return requests.utils.requote_uri(p._replace(fragment="").geturl())
+
+
+def discover(engine, title, author, chapter):
+    terms = title if engine=="维基文库" else '"'+title+'" '+('"'+chapter+'"' if chapter else author+' 全文')
+    import urllib.request
+    import urllib.error
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self,*args):
+            return None
+    req=urllib.request.Request(_WEB[engine]+quote(terms),headers=HEADERS)
+    try:
+        with urllib.request.build_opener(NoRedirect).open(req,timeout=8) as resp:
+            html=resp.read(1800000).decode("utf8","replace")
+    except urllib.error.HTTPError as err:
+        with err:
+            return [], "需要验证" if "captcha" in err.headers.get("Location","") else "未完成 HTTP "+str(err.code)
+    if re.search(r'安全验证|请输入验证码|anomaly-modal|b_captcha|captcha-form', html):
+        return [], "需要验证"
+    items = list(web_items(engine,html))
+    hits = []
+    for url,label in items:
+        label = " ".join(label.split())[:180]
+        norm = normalize_text(label)
+        if normalize_text(title) not in norm or (chapter and normalize_text(chapter) not in norm):
+            continue
+        if re.search("求书|求资源|求下载|书评|求助|百度知道|读后感|推荐榜|演唱会|视频|歌词|歌曲|有声书|电影",label):
+            continue
+        url = web_url(url)
+        if url:
+            hits.append(dict(url=url,title=label,engine=engine,verified=False))
+    return hits, ("有候选" if hits else "标题未匹配" if items else "未解析到列表")
+
+
+def verify_web(hit, title, author, chapter):
+    p = urlparse(hit["url"])
+    ips = [ipaddress.ip_address(a[4][0]) for a in socket.getaddrinfo(p.hostname,443,socket.AF_INET,socket.SOCK_STREAM)]
+    if not ips or any(not ip.is_global or ip.is_multicast or ip.is_reserved for ip in ips):
+        return False
+    # Pin the public address through both requests, keeping TLS verification and SNI.
+    with urllib3.HTTPSConnectionPool(str(ips[0]),port=443,server_hostname=p.hostname,
+            assert_hostname=p.hostname,cert_reqs="CERT_REQUIRED",timeout=2,retries=False) as pool:
+        def read(path,limit):
+            with pool.urlopen("GET",path,headers={"Host":p.hostname,"User-Agent":"ShishuBot/1.0",
+                    "Accept-Encoding":"identity"},redirect=False,preload_content=False) as r:
+                if path=="/robots.txt" and r.status in (404,410):
+                    return ""
+                if r.status!=200 or r.headers.get("Content-Encoding","identity")!="identity":
+                    raise ValueError()
+                if path!="/robots.txt" and "text/html" not in r.headers.get("Content-Type",""):
+                    raise ValueError()
+                b=r.read(limit+1)
+                if len(b)>limit and path=="/robots.txt":
+                    raise ValueError()
+                return b.decode("utf8","replace")
+        rules=RobotFileParser()
+        rules.parse(read("/robots.txt",128000).splitlines())
+        if not rules.can_fetch("ShishuBot",hit["url"]) or rules.crawl_delay("ShishuBot"):
+            return False
+        html=read(p._replace(scheme="",netloc="").geturl() or "/",512000)
+    html=re.sub(r'<(style|script|noscript)\b[^>]*>.*?</\1>', '', html, flags=re.I|re.S)
+    heads=normalize_text(unescape(re.sub('<[^>]*>', '', ' '.join(re.findall(
+        r'<(?:title|h[12])\b[^>]*>(.*?)</(?:title|h[12])>',html,re.I|re.S))))[:3000])
+    if normalize_text(title) not in heads or normalize_text(chapter) not in heads:
+        return False
+    visible=unescape(re.sub('<[^>]*>', '',html))
+    return not author or normalize_text(author) in normalize_text(visible[:8000])
+
+
+def web_batch(jobs, seconds):
+    try:
+        for task in as_completed(jobs,timeout=seconds):
+            try:
+                yield jobs[task],task.result()
+            except Exception:
+                continue
+    except TimeoutError:
+        pass
+    finally:
+        for task in jobs:
+            task.cancel()
+
+
+@app.get("/api/web")
+def search_web(query: str=Query(max_length=100), author: str=Query("",max_length=80),
+               chapter: str=Query("",max_length=150)):
+    title=query.strip(" 《》\"")
+    chapter=chapter_caption(chapter) or normalize_text(chapter)
+    if len(normalize_text(title))<2 or "://" in title:
+        raise HTTPException(400,"请输入至少两个字的书名")
+    key=(title,author,chapter)
+    with _web_lock:
+        saved=_web_cache.get(key)
+        if saved and saved[0]>monotonic():
+            return saved[1]
+    if not _web_slots.acquire(False):
+        raise HTTPException(429,"网页检索繁忙，请稍后重试")
+    try:
+        checks={e:"超时或连接失败" for e in _WEB}
+        found={}
+        for engine,(hits,state) in web_batch({_web_pool.submit(discover,e,title,author,chapter):e for e in _WEB},9):
+            checks[engine]=state
+            for hit in hits:
+                found.setdefault(hit["url"].rstrip("/"),hit)
+        selected={}
+        for hit in found.values():
+            selected.setdefault(urlparse(hit["url"]).hostname,hit)
+        hits=list(selected.values())[:8]
+        for hit,ok in web_batch({_web_pool.submit(verify_web,h,title,author,chapter):h for h in hits[:4]},5):
+            hit["verified"]=ok
+        result=dict(results=sorted(hits,key=lambda h:not h["verified"]),checks=checks)
+        if hits:
+            with _web_lock:
+                if len(_web_cache)>=128:
+                    _web_cache.pop(next(iter(_web_cache)))
+                _web_cache[key]=(monotonic()+300,result)
+        return result
+    finally:
+        _web_slots.release()
