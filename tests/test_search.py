@@ -284,5 +284,46 @@ class InAppReadingTests(unittest.TestCase):
             fetch.assert_not_called()
 
 
+class AlternateTests(unittest.TestCase):
+    def setUp(self):
+        self.book={"title":"书名","author":"甲","entries":[
+            {"name":"第六章 相遇","id":"6","locked":False},
+            {"name":"第七章 入城","id":"7","locked":True},
+            {"name":"第八章 离去","id":"8","locked":True}]}
+        self.other={**self.book,"entries":[{"name":"第6章 相遇","id":"11","locked":False},
+            {"name":"第7章 入城","id":"12","locked":False}]}
+
+    def test_context_across_numbering(self):
+        from main import equivalent_entry
+        self.assertEqual(equivalent_entry(self.book,"7",self.other)["id"],"12")
+        self.other["entries"][0]["name"]="第6章 意外"
+        self.assertIsNone(equivalent_entry(self.book,"7",self.other))
+
+    def test_reject_wrong_author_or_title(self):
+        from main import equivalent_entry
+        for field,value in [("author","乙"),("author",""),("title","书名续集")]:
+            self.assertIsNone(equivalent_entry(self.book,"7",{**self.other,field:value}))
+
+    def test_ambiguous_or_locked_alternative_is_skipped(self):
+        from main import equivalent_entry
+        self.other["entries"].append({"name":"第九章 入城","id":"20","locked":False})
+        self.assertIsNone(equivalent_entry(self.book,"7",self.other))
+        self.other["entries"].pop()
+        self.other["entries"][1]["locked"]=True
+        self.assertIsNone(equivalent_entry(self.book,"7",self.other))
+
+    def test_only_load_verified_public_match(self):
+        import main,reader
+        from unittest.mock import patch
+        with patch.object(reader,"catalog_for",return_value={**self.other,"source":"乙站"}), patch.object(reader,"chapter") as load:
+            load.return_value={"paragraphs":["公开样例"],"locked":False}
+            doc=main.alternate_candidate(self.book,"7","qq","123")
+            self.assertEqual(doc["source"],"乙站")
+            self.assertEqual(load.call_args.args[:3],("qq","123","12"))
+            self.other["entries"][1]["locked"]=True
+            self.assertIsNone(main.alternate_candidate(self.book,"7","qq","123"))
+            self.assertEqual(load.call_count,1)
+
+
 if __name__ == "__main__":
     unittest.main()
