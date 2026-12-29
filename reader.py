@@ -11,7 +11,7 @@ from fastapi import APIRouter, HTTPException, Response
 
 router = APIRouter()
 SITES = {
-    "zh": ("纵横中文网", "https://book.zongheng.com/showchapter/{}.html", "https://book.zongheng.com/chapter/{bid}/{cid}.html"),
+    "zh": ("纵横中文网", "https://book.zongheng.com/showchapter/{}.html", "https://read.zongheng.com/chapter/{bid}/{cid}.html"),
     "sd": ("书耽", "https://www.shubl.com/book/book_detail/{}", "https://www.shubl.com/chapter/book_chapter_detail/{cid}"),
     "sf": ("菠萝包轻小说", "https://book.sfacg.com/Novel/{}/MainIndex/", "https://book.sfacg.com/Novel/{bid}/{volume}/{cid}/"),
     "ciweimao": ("刺猬猫", "https://mip.ciweimao.com/book/{}", "https://mip.ciweimao.com/chapter/{cid}"),
@@ -205,7 +205,27 @@ def chapter(site: str, bid: str, cid: str, response: Response):
     response.headers["Cache-Control"] = "private, no-store"
     if entry["locked"]:
         return {"locked": True, "url": url, "paragraphs": []}
-    lines = paragraphs(site, fetch(url))
+    try:
+        lines = paragraphs(site, fetch(url))
+    except HTTPException:
+        if site not in ("zh","sd","sf"):
+            raise
+        lines = []
+    if not lines and site=="zh" and entry==data["entries"][0]:
+        # The publisher also embeds a named first-chapter preview on the book page.
+        import json
+        try:
+            detail=f"https://www.zongheng.com/detail/{bid}"
+            page=fetch(detail)
+            sample=re.search(r'firstChapterName:("(?:[^"\\]|\\.)*"),firstChapterContent:("(?:[^"\\]|\\.)*")',page)
+            if (sample and f'//read.zongheng.com/chapter/{bid}/{cid}.html"' in page
+                    and json.loads(sample[1])==entry["name"]):
+                preview=[plain(t) for t in re.findall(r"<p>(.*?)</p>",json.loads(sample[2]),re.S) if plain(t)]
+                if preview:
+                    return {"url":detail,"paragraphs":preview,"locked":False,
+                            "source":"纵横中文网 · 作品页试读","name":entry["name"]}
+        except (HTTPException,ValueError):
+            pass
     return {"url": url, "paragraphs": lines, "locked": False}
 
 def recent_catalogs():
