@@ -1,42 +1,184 @@
-<!doctype html><html lang="zh-CN"><head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#176b52"><meta name="apple-mobile-web-app-capable" content="yes">
-<link rel="manifest" href="/static/manifest.webmanifest"><title>拾书</title>
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#176b52">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+<link rel="manifest" href="/static/manifest.webmanifest">
+<title>拾书</title>
 <style>
-*{box-sizing:border-box}body{margin:0;background:#f4f7f3;color:#20332c;font:16px -apple-system,BlinkMacSystemFont,sans-serif}
+*{box-sizing:border-box}
+body{margin:0;background:#f4f7f3;color:#20332c;font:16px -apple-system,BlinkMacSystemFont,sans-serif}
 header{background:linear-gradient(135deg,#145b48,#278567);color:white;padding:26px 18px;border-radius:0 0 22px 22px}
 h1{margin:0 0 5px;font-size:25px}header p{margin:0;font-size:13px;opacity:.9}
-main{max-width:760px;margin:auto;padding:15px 13px 40px}.panel,.card{background:white;border:1px solid #e0e9e2;border-radius:16px;padding:13px;margin:10px 0}
+main{max-width:760px;margin:auto;padding:15px 13px 40px}
+.panel,.card{background:white;border:1px solid #e0e9e2;border-radius:16px;padding:13px;margin:10px 0}
 input,select{width:100%;padding:12px;border:1px solid #dce7df;border-radius:11px;background:#fff;font-size:16px;margin-bottom:9px;color:#20332c}
-button{border:0;border-radius:11px;padding:12px;background:#176b52;color:white;font-size:15px;width:100%}
-.tabs{display:flex;gap:7px;overflow:auto;margin:12px 0}.tab{white-space:nowrap;background:white;color:#20332c;border:1px solid #dce7df;width:auto;padding:9px 13px;border-radius:22px}.tab.active{background:#176b52;color:white}
-.card h3{font-size:16px;line-height:1.4;margin:4px 0 7px}.meta{font-size:12px;color:#687970}.desc{font-size:13px;line-height:1.5;color:#52635a;margin:7px 0}.source{font-size:11px;color:#38644e;background:#eef5ef;border-radius:20px;padding:4px 8px}
-a{color:#176b52;text-decoration:none;font-size:13px}.empty{text-align:center;color:#687970;padding:25px 8px}#status{font-size:12px;color:#687970;margin:10px 2px}
+button{border:0;border-radius:11px;padding:12px;background:#176b52;color:white;font-size:15px;width:100%;cursor:pointer}
+button:disabled{opacity:.65}
+.tabs{display:flex;gap:7px;overflow-x:auto;margin:12px 0}
+.tab{white-space:nowrap;background:#fff;color:#20332c;border:1px solid #dce7df;width:auto;padding:9px 13px;border-radius:22px;flex:0 0 auto}
+.tab.active{background:#176b52!important;color:#fff!important;border-color:#176b52!important;box-shadow:0 2px 7px #176b5230}
+#platformWrap{margin:4px 0 8px}
+#status{font-size:13px;color:#687970;margin:12px 2px;min-height:20px}
+.progress{height:4px;background:#e2ece5;border-radius:8px;overflow:hidden;margin:8px 0 12px;display:none}
+.progress.show{display:block}
+.progress span{display:block;width:35%;height:100%;background:#278567;border-radius:8px;animation:slide 1.2s ease-in-out infinite alternate}
+@keyframes slide{from{transform:translateX(-10%)}to{transform:translateX(210%)}}
+.card h3{font-size:16px;line-height:1.4;margin:7px 0}
+.meta{font-size:12px;color:#687970}.desc{font-size:13px;line-height:1.5;color:#52635a;margin:7px 0}
+.source{font-size:11px;color:#38644e;background:#eef5ef;border-radius:20px;padding:4px 8px}
+a{color:#176b52;text-decoration:none;font-size:13px}
+.empty{text-align:center;color:#687970;padding:25px 8px}
 small{display:block;color:#687970;line-height:1.5;margin-top:16px}
-</style></head><body>
+</style>
+</head>
+<body>
 <header><h1>📚 拾书</h1><p>中文网文 · 网盘资源 · 出版图书搜索</p></header>
-<main><div class="panel">
+<main>
+<div class="panel">
 <input id="q" placeholder="输入书名、作者或 ISBN" enterkeyhint="search">
-<div class="tabs">
-<button class="tab active" data-cat="all">综合</button>
-<button class="tab" data-cat="novels">网文</button>
-<button class="tab" data-cat="netdisk">网盘</button>
-<button class="tab" data-cat="books">出版书</button>
+<div class="tabs" role="group" aria-label="搜索类型">
+<button type="button" class="tab active" data-cat="all" aria-pressed="true">综合</button>
+<button type="button" class="tab" data-cat="novels" aria-pressed="false">网文</button>
+<button type="button" class="tab" data-cat="netdisk" aria-pressed="false">网盘</button>
+<button type="button" class="tab" data-cat="books" aria-pressed="false">出版书</button>
 </div>
-<div id="platformWrap" style="display:none"><select id="platform">
-<option value="all">刺猬猫 + 起点</option><option value="ciweimao">刺猬猫 / 欢乐书客</option><option value="qidian">起点中文网</option>
-</select></div><button id="go">搜索</button></div>
-<div id="status">输入书名开始搜索。</div><div id="results"><div class="empty">等待搜索</div></div>
-<small>结果来自公开书目 API 和搜索引擎索引。网盘结果只是公开网页候选，请核实分享者授权和链接有效性。本工具不绕过登录、付费、提取码或 DRM 限制。</small></main>
+<div id="platformWrap" hidden>
+<select id="platform" aria-label="网文平台">
+<option value="all">刺猬猫 + 起点</option>
+<option value="ciweimao">刺猬猫 / 欢乐书客</option>
+<option value="qidian">起点中文网</option>
+</select>
+</div>
+<button id="go" type="button">搜索</button>
+</div>
+<div id="status" aria-live="polite">输入书名开始搜索。</div>
+<div id="progress" class="progress"><span></span></div>
+<div id="results"><div class="empty">等待搜索</div></div>
+<small>结果来自公开书目 API 和搜索引擎索引。网盘结果只是公开网页候选，请核实分享者授权和链接有效性。本工具不绕过登录、付费、提取码或 DRM 限制。</small>
+</main>
 <script>
-let cat="all";document.querySelectorAll(".tab").forEach(b=>b.onclick=()=>{document.querySelectorAll(".tab").forEach(x=>x.classList.remove("active"));b.classList.add("active");cat=b.dataset.cat;document.querySelector("#platformWrap").style.display=["novels","netdisk"].includes(cat)?"block":"none"});
-const esc=s=>String(s||"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-async function run(){let q=document.querySelector("#q").value.trim();if(!q)return;let out=document.querySelector("#results"),st=document.querySelector("#status");out.innerHTML='<div class="empty">正在搜索，请稍候…</div>';st.textContent="搜索中";
-try{let r=await fetch("/api/search",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({query:q,category:cat,platform:document.querySelector("#platform").value})});let d=await r.json();out.innerHTML="";st.textContent="找到 "+d.count+" 条候选结果"+(d.errors.length?"；部分数据源暂不可用":"");
-if(!d.count){out.innerHTML='<div class="empty">没有找到结果，可以尝试作者名、别名或缩短书名。</div>';return}
-d.results.forEach(x=>{let el=document.createElement("div");el.className="card";el.innerHTML=\`<span class="source">\${esc(x.source)}</span><h3>\${esc(x.title)}</h3><div class="meta">\${esc((x.authors||[]).join("、"))}</div><div class="desc">\${esc(x.description)}</div><a href="\${esc(x.url)}" target="_blank" rel="noopener">打开来源 ↗</a>\`;out.appendChild(el)});
-if(d.errors.length){let e=document.createElement("div");e.className="meta";e.textContent="部分搜索源不可用："+d.errors.join("；");out.appendChild(e)}
-}catch(e){st.textContent="搜索失败";out.innerHTML='<div class="empty">暂时无法连接搜索服务，请稍后重试。</div>'}}
-document.querySelector("#go").onclick=run;document.querySelector("#q").addEventListener("keydown",e=>{if(e.key==="Enter")run()});
-if("serviceWorker"in navigator)navigator.serviceWorker.register("/static/sw.js").catch(()=>{});
-</script></main></body></html>
+(function(){
+var category="all";
+var tabs=Array.prototype.slice.call(document.querySelectorAll(".tab"));
+var platformWrap=document.getElementById("platformWrap");
+var platform=document.getElementById("platform");
+var queryInput=document.getElementById("q");
+var searchButton=document.getElementById("go");
+var status=document.getElementById("status");
+var progress=document.getElementById("progress");
+var results=document.getElementById("results");
+var timer=null, started=0, progressStep=0;
+
+function setCategory(next){
+  category=next;
+  tabs.forEach(function(button){
+    var selected=button.getAttribute("data-cat")===category;
+    button.classList.toggle("active",selected);
+    button.setAttribute("aria-pressed",selected?"true":"false");
+  });
+  platformWrap.hidden=!(category==="novels"||category==="netdisk");
+}
+tabs.forEach(function(button){
+  button.addEventListener("click",function(){setCategory(button.getAttribute("data-cat"));});
+});
+
+function escapeHtml(value){
+  return String(value||"").replace(/[&<>"']/g,function(ch){
+    return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[ch];
+  });
+}
+function render(items){
+  results.innerHTML="";
+  if(!items.length){
+    results.innerHTML='<div class="empty">没有找到结果。可以尝试作者名、作品别名或缩短书名。</div>';
+    return;
+  }
+  items.forEach(function(item){
+    var card=document.createElement("article");
+    card.className="card";
+    var source=document.createElement("span");
+    source.className="source";
+    source.textContent=item.source||"搜索结果";
+    var title=document.createElement("h3");
+    title.textContent=item.title||"未提供标题";
+    var author=document.createElement("div");
+    author.className="meta";
+    author.textContent=(item.authors||[]).join("、");
+    var desc=document.createElement("div");
+    desc.className="desc";
+    desc.textContent=item.description||"";
+    var link=document.createElement("a");
+    link.href=item.url||"#";
+    link.target="_blank";
+    link.rel="noopener noreferrer";
+    link.textContent="打开来源 ↗";
+    card.appendChild(source);card.appendChild(title);
+    if(author.textContent)card.appendChild(author);
+    if(desc.textContent)card.appendChild(desc);
+    card.appendChild(link);
+    results.appendChild(card);
+  });
+}
+function startProgress(){
+  started=Date.now();progressStep=0;
+  progress.classList.add("show");
+  searchButton.disabled=true;
+  searchButton.textContent="搜索中…";
+  status.textContent="正在并行查询所选资源，已等待 0 秒";
+  var messages=[
+    "正在并行请求所选书目和网页搜索来源…",
+    "正在等待搜索引擎返回公开索引…",
+    "部分来源较慢时会自动超时，不会一直等待…"
+  ];
+  timer=setInterval(function(){
+    var seconds=Math.floor((Date.now()-started)/1000);
+    progressStep=(progressStep+1)%messages.length;
+    status.textContent=messages[progressStep]+"（已等待 "+seconds+" 秒）";
+  },1300);
+}
+function stopProgress(){
+  if(timer){clearInterval(timer);timer=null;}
+  progress.classList.remove("show");
+  searchButton.disabled=false;
+  searchButton.textContent="搜索";
+}
+async function runSearch(){
+  var q=queryInput.value.trim();
+  if(!q){status.textContent="请先输入书名或作者。";queryInput.focus();return;}
+  startProgress();
+  results.innerHTML='<div class="empty">正在搜索，请稍候…</div>';
+  try{
+    var response=await fetch("/api/search",{method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({query:q,category:category,platform:platform.value})});
+    if(!response.ok)throw new Error("服务器返回 "+response.status);
+    var data=await response.json();
+    var seconds=((Date.now()-started)/1000).toFixed(1);
+    stopProgress();
+    render(data.results||[]);
+    status.textContent="搜索完成：找到 "+(data.count||0)+" 条候选结果，用时 "+seconds+" 秒"+
+      ((data.errors&&data.errors.length)?"；"+data.errors.length+" 个来源暂不可用":"");
+    if(data.errors&&data.errors.length){
+      var note=document.createElement("div");
+      note.className="meta";
+      note.textContent="部分来源暂不可用，其他来源结果仍已展示。";
+      results.appendChild(note);
+    }
+  }catch(error){
+    stopProgress();
+    status.textContent="搜索暂时失败："+error.message;
+    results.innerHTML='<div class="empty">请稍后重试；如果持续失败，请把这条提示发给我。</div>';
+  }
+}
+searchButton.addEventListener("click",runSearch);
+queryInput.addEventListener("keydown",function(event){if(event.key==="Enter")runSearch();});
+if("serviceWorker" in navigator){
+  navigator.serviceWorker.register("/static/sw.js").catch(function(){});
+}
+})();
+</script>
+</body>
+</html>
