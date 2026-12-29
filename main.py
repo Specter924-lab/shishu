@@ -2,7 +2,7 @@ from pathlib import Path
 from tempfile import SpooledTemporaryFile
 from zipfile import ZipFile, BadZipFile
 from fastapi import HTTPException
-from html import unescape
+from html import unescape, escape
 from urllib.parse import quote, parse_qsl, urlencode
 import base64
 import json
@@ -128,11 +128,60 @@ def canonical_url(url):
     return urlunparse((parsed.scheme, host, path, "", urlencode(params), fragment))
 
 
+def cwm_index(html):
+    entries = []
+    for number, raw in re.findall(
+            r'<li[^>]*>\s*<a href="https://mip\.ciweimao\.com/chapter/(\d+)"[^>]*>(.*?)</a>',
+            html, re.S):
+        title = unescape(re.sub(r"<[^>]+>", "", raw)).strip()
+        if title:
+            entries.append((number, title, "icon-lock" in raw))
+    return entries
+
+
+@app.get("/catalog/ciweimao/{book_id}", response_class=HTMLResponse)
+def mobile_catalog(book_id: str, first: bool = False):
+    if not re.fullmatch(r"[0-9]{1,15}", book_id):
+        raise HTTPException(404)
+    detail = "https://mip.ciweimao.com/book/" + book_id
+    root = "https://mip.ciweimao.com/chapter/"
+    try:
+        page = fetch_html(detail)
+    except (requests.RequestException, ValueError):
+        return RedirectResponse(detail, status_code=302)
+    entries = cwm_index(page)
+    if not entries:
+        return RedirectResponse(detail, status_code=302)
+    if first:
+        start = re.search(r'href="https://mip\.ciweimao\.com/chapter/(\d+)" class="read-now"', page)
+        return RedirectResponse(root + (start[1] if start else entries[0][0]), status_code=302)
+    name = re.search(r"<title>(.*?)最新章节", page)
+    title = escape(name[1]) if name else "刺猬猫章节目录"
+    rows = "".join(f'<a href="{root}{cid}">{"🔒 " if locked else ""}{escape(label)}</a>'
+                   for cid,label,locked in entries)
+    return HTMLResponse(f"""<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1"><title>{title} · 目录</title>
+    <style>body{{margin:auto;max-width:640px;padding:18px;font:16px/1.6 system-ui;color:#254638;background:#f7faf8}}
+    h1{{font-size:20px}}p{{font-size:14px}}a{{display:block;padding:12px 0;color:#126149;text-decoration:none;border-bottom:1px solid #deeae4}}</style>
+    <h1>{title}</h1><p>刺猬猫 · {len(entries)} 条目录记录。🔒 表示原站标记为锁定，实际阅读权限以原站为准。</p>
+    <a href="{detail}">原站作品页 ↗</a>{rows}</html>""")
+
+
+def cwm_segments(query):
+    parts = [s for s in re.split(r"[，,。！!？?、：:;；\s]+", query) if len(normalize_text(s)) >= 2]
+    if len(parts) < 2:
+        return []
+    # A distinctive final phrase often survives title edits and abbreviations.
+    term = parts[-1] if len(parts[-1]) >= 3 else max(parts, key=len)
+    return [row for row in novels(term, "ciweimao")
+            if all(normalize_text(part) in normalize_text(row["title"]) for part in parts)]
+
+
 def reading_action(url):
     """Resolve only known platform detail URLs. No arbitrary proxy targets."""
     routes = [
         (r'https://m\.qidian\.com/book/(\d+)/?', '首章', 'https://m.qidian.com/chapter/{}/0/'),
-        (r'https://www\.ciweimao\.com/book/(\d+)/?', '章节目录', 'https://www.ciweimao.com/chapter-list/{}/book_detail'),
+        (r'https://www\.ciweimao\.com/book/(\d+)/?', '手机首章', '/catalog/ciweimao/{}?first=true'),
         (r'https://book\.qq\.com/book-detail/(\d+)/?', '首章', 'https://book.qq.com/book-read/{}/1'),
         (r'https://book\.sfacg\.com/Novel/(\d+)/?', '章节目录', 'https://book.sfacg.com/Novel/{}/MainIndex/'),
         (r'https://www\.shubl\.com/book/book_detail/(\d+)/?', '开始阅读', '/read/sd/{}'),
@@ -207,6 +256,8 @@ def merge_results(results, category):
                 action = reading_action(url)
                 if action:
                     link["read"] = action
+                    if action["href"].startswith("/catalog/"):
+                        link["catalog"] = action["href"].split("?")[0]
             card["links"].append(link)
         if row["source"] not in card["source"].split(" / "):
             card["source"] += " / " + row["source"]
@@ -619,6 +670,8 @@ def search_novels(query, platform):
             jobs.append((label, extra_novels, query, key))
     if platform == "all":
         jobs.append(("微信读书", weread, query, "novels"))
+    if platform in ("all", "ciweimao") and re.search(r"[，,。！!？?、：:;；\s]", query):
+        jobs.append(("刺猬猫分词", cwm_segments, query))
     if platform in ("qidian", "ciweimao"):
         jobs.append(("网页索引", indexed_novels, query, platform))
     return jobs
