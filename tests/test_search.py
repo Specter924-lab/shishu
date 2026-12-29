@@ -383,3 +383,31 @@ class DiagnosticTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class WebDiscoveryTests(unittest.TestCase):
+    def test_unsafe(self):
+        import main
+        for url in ('http://example.org/a','https://127.0.0.1/','https://[::1]/',
+                    'https://a.com@b.com/','https://example.org:9000/','https://a.com/a.apk'):
+            self.assertIsNone(main.web_url(url))
+
+    def test_private_dns(self):
+        import main
+        from unittest.mock import patch
+        with patch('socket.getaddrinfo', return_value=[(0,0,0,0,('10.0.0.4',443))]):
+            self.assertFalse(main.verify_web({'url':'https://example.org/book'},'书名','',''))
+
+    def test_chapter(self):
+        import main
+        from unittest.mock import patch, MagicMock
+        r=MagicMock(status_code=200)
+        r.read.return_value=('<div mu="https://example.org/1"><h3>人在方舟 第一章</h3>'
+            '<div mu="https://example.org/67"><h3>人在方舟 绿毛耄耋</h3>').encode()
+        with patch('urllib.request.build_opener') as get:
+            get.return_value.open.return_value.__enter__.return_value=r
+            hits,_=main.discover('百度','人在方舟','','绿毛耄耋')
+            self.assertEqual([h['url'] for h in hits],['https://example.org/67'])
+            self.assertFalse(hits[0]['verified'])
+            r.read.return_value='安全验证'.encode()
+            self.assertEqual(main.discover('百度','人在方舟','','')[1],'需要验证')
