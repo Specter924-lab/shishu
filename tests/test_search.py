@@ -335,5 +335,51 @@ class AlternateTests(unittest.TestCase):
             self.assertEqual(load.call_count,1)
 
 
+class DiagnosticTests(unittest.TestCase):
+    def test_only_explicit_no_results_404_is_empty(self):
+        import main
+        from unittest.mock import patch
+        response = main.requests.Response()
+        response.status_code = 404
+        with patch.object(main,"fetch_html", side_effect=main.requests.HTTPError(response=response)):
+            response._content = "暂无结果，换个词试试～".encode()
+            self.assertEqual(main.extra_novels("测试","qq"),[])
+            response._content = b"bad path"
+            with self.assertRaises(main.requests.HTTPError):
+                main.extra_novels("测试","qq")
+
+    def test_mobile_hongxiu_and_readnovel(self):
+        import main
+        from unittest.mock import patch
+        html = ('<title>红袖读书 小说阅读网</title><a href="/book/5" class="book-layout">'
+                '<h4 class="book-title"><mark>方舟</mark>故事</h4>'
+                '<span class="book-author book-author-gray"> 作者甲 </span></a>')
+        with patch.object(main,"fetch_html", return_value=html):
+            for key in ("hongxiu","readnovel"):
+                self.assertEqual(main.extra_novels("方舟故事",key)[0]["authors"],["作者甲"])
+                self.assertEqual(main.extra_novels("人在方舟",key),[])
+
+    def test_retry_by_author_after_empty_and_preserve_title(self):
+        import main,reader
+        from unittest.mock import patch,Mock
+        book={"title":"方舟故事，旧城往事","author":"作者甲"}
+        row=main.make_result("QQ阅读",book["title"],"https://book.qq.com/book-detail/42",authors=["作者甲"])
+        fn=Mock(side_effect=[[],[row]])
+        with patch.object(reader,"recent_catalogs",return_value=[]), patch.object(main,"alternate_candidate",return_value={"paragraphs":["样例"]}) as alt:
+            doc=main.resolve_edition(book,"7","qq",fn)
+            self.assertEqual(doc["queries"],2)
+            self.assertEqual(fn.call_args.args[0],"作者甲")
+            self.assertEqual(alt.call_args.args[3],"42")
+
+    def test_error_is_reported_even_after_short_title_retry(self):
+        import main,reader
+        from unittest.mock import patch,Mock
+        fn=Mock(side_effect=[main.requests.Timeout(),[],[]])
+        with patch.object(reader,"recent_catalogs",return_value=[]):
+            doc=main.resolve_edition({"title":"方舟故事，旧城往事","author":"甲"},"7","qq",fn)
+        self.assertIn("超时",doc["warning"])
+        self.assertEqual(fn.call_args.args[0],"旧城往事")
+
+
 if __name__ == "__main__":
     unittest.main()
