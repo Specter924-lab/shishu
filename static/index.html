@@ -65,7 +65,7 @@ html:has(#book[open]){overflow:hidden}
 #chapterName{font-size:1.34em;line-height:1.55;margin:14px 0 26px}
 #prose{font-family:"Songti SC","Noto Serif SC",serif;font-size:var(--size);line-height:1.94;letter-spacing:.035em}
 #prose p{text-indent:2em;margin:.75em 0}
-#book #nextEnd,#book #retryRead{border:1px solid var(--line);width:100%;margin-top:16px}
+#book #nextEnd,#book #retryRead,#book #checkOther{border:1px solid var(--line);width:100%;margin-top:16px}
 #book #original{display:inline-block;padding-left:0}
 #book #contents button{display:block;text-align:left;width:100%;font-size:15px;border-bottom:1px solid var(--line);border-radius:0;padding:14px 18px;color:var(--ink);line-height:1.6}
 #book #contents [aria-current=true]{color:var(--accent);font-weight:700;background:#67a58022}
@@ -131,6 +131,7 @@ html:has(#book[open]){overflow:hidden}
       <div id="byline"></div><h2 id="chapterName"></h2>
       <div id="rMessage" role="status"></div>
       <div id="prose"></div>
+      <button id="checkOther" hidden>查找其他平台的公开章节</button>
       <button id="retryRead" hidden>重试</button>
       <a id="original" target="_blank" rel="noopener noreferrer" hidden>查看原站 ↗</a>
       <button id="nextEnd" hidden>下一章</button>
@@ -144,7 +145,7 @@ html:has(#book[open]){overflow:hidden}
     <button id="nextRead">下一章</button>
   </div>
 </dialog>
-<script src="/static/reader.js?v=7" defer></script>
+<script src="/static/reader.js?v=8" defer></script>
 
 <script>
 (function(){
