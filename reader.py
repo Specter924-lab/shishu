@@ -1,0 +1,165 @@
+"""Public chapter navigation. Cache only catalog metadata, never chapter bodies."""
+import re
+from collections import OrderedDict
+from html import unescape
+from threading import Lock, BoundedSemaphore
+from time import monotonic
+from urllib.parse import urlparse
+
+import requests
+from fastapi import APIRouter, HTTPException, Response
+
+router = APIRouter()
+SITES = {
+    "ciweimao": ("刺猬猫", "https://mip.ciweimao.com/book/{}", "https://mip.ciweimao.com/chapter/{cid}"),
+    "qidian": ("起点中文网", "https://m.qidian.com/book/{}/catalog/", "https://m.qidian.com/chapter/{bid}/{cid}/"),
+    "qq": ("QQ阅读", "https://book.qq.com/book-chapter/{}", "https://book.qq.com/book-read/{bid}/{cid}"),
+    "hongxiu": ("红袖读书", "https://www.hongxiu.com/book/{}", "https://www.hongxiu.com/chapter/{bid}/{cid}"),
+    "readnovel": ("小说阅读网", "https://www.readnovel.com/book/{}", "https://www.readnovel.com/chapter/{bid}/{cid}"),
+}
+PATHS = {
+    "www.ciweimao.com": ("ciweimao", "book"),
+    "m.qidian.com": ("qidian", "book"),
+    "book.qq.com": ("qq", "book-detail"),
+    "www.hongxiu.com": ("hongxiu", "book"),
+    "www.readnovel.com": ("readnovel", "book"),
+    "www.gutenberg.org": ("pg", "ebooks"),
+}
+_cache = OrderedDict()
+_lock = Lock()
+_slots = BoundedSemaphore(6)
+
+
+def reader_key(url):
+    parsed = urlparse(url)
+    site, prefix = PATHS.get(parsed.hostname, ("", ""))
+    found = re.fullmatch(rf"/{prefix}/([0-9]{{1,20}})/?", parsed.path)
+    if found and site and parsed.scheme == "https":
+        return f"{site}/{found[1]}"
+
+
+def fetch(url):
+    if not _slots.acquire(blocking=False):
+        raise HTTPException(503, "阅读请求较多，请稍后重试")
+    try:
+        with requests.get(url, headers={"User-Agent": "Mozilla/5.0 (compatible; Shishu/7.0; +https://github.com/Specter924-lab/shishu)"},
+                          timeout=(3, 7), stream=True, allow_redirects=False) as r:
+            if r.status_code != 200:
+                raise HTTPException(502, "原站暂未返回公开页面")
+            buf = bytearray()
+            for block in r.iter_content(65536):
+                buf.extend(block)
+                if len(buf) > 6 * 1024 * 1024:
+                    raise HTTPException(502, "原站页面过大，请转到原站查看")
+            return buf.decode("utf-8", "replace")
+    except requests.RequestException:
+        raise HTTPException(502, "连接书站失败，请重试或查看原站")
+    finally:
+        _slots.release()
+
+
+def plain(raw):
+    return unescape(re.sub(r"<[^>]*>", "", raw)).strip()
+
+
+def parse_catalog(site, bid, html):
+    heading = re.search(r"<title>(.*?)</title>", html, re.S)
+    title = plain(heading[1]) if heading else SITES[site][0]
+    if site in ("hongxiu", "readnovel"):
+        title = title.split("》")[0].lstrip("《")
+    elif site == "qq":
+        title = title.split("_")[0]
+    else:
+        title = title.split("最新章节")[0]
+    entries = {}
+    def add(cid, label, locked):
+        label = plain(label)
+        if label:
+            entries[cid] = {"id": cid, "name": label, "locked": locked}
+
+    if site == "ciweimao":
+        for cid, raw in re.findall(r'<li[^>]*>\s*<a href="https://mip\.ciweimao\.com/chapter/([0-9]+)"[^>]*>(.*?)</a>', html, re.S):
+            add(cid, raw, "icon-lock" in raw)
+    elif site == "qidian":
+        for cid, body in re.findall(rf'<a class="_chapterItem_[^"]*" href="//m\.qidian\.com/chapter/{bid}/([0-9]+)/"[^>]*>(.*?)</a>', html, re.S):
+            name = re.search(r"<h2[^>]*>(.*?)</h2>", body, re.S)
+            if name:
+                add(cid, name[1], not re.search(r">\s*免费\s*<", body))
+    elif site == "qq":
+        for cid, label, tail in re.findall(rf'href="//book\.qq\.com/book-read/{bid}/([0-9]+)"[^>]*>\s*<span class="name"[^>]*>(.*?)</span>(.*?)</li>', html, re.S):
+            add(cid, label, 'class="lock' in tail)
+        entries = dict(sorted(entries.items(), key=lambda pair: int(pair[0])))
+    else:
+        for header, body in re.findall(r'<h3>(.*?)</h3>\s*<ul class="cf">(.*?)</ul>', html, re.S):
+            locked = 'class="free"' not in header or 'class="vip"' in header
+            for cid, label, tail in re.findall(rf'<li data-rid="[0-9]+"><a href="/chapter/{bid}/([0-9]+)"[^>]*>(.*?)</a>(.*?)</li>', body, re.S):
+                add(cid, label, locked or "iconfont" in tail)
+    if not entries:
+        raise HTTPException(502, "暂时读不到目录，试试原站或备用来源")
+    return {"title": title, "source": SITES[site][0], "url": SITES[site][1].format(bid),
+            "entries": list(entries.values())}
+
+
+def catalog_for(site, bid, refresh=False):
+    if site not in SITES or not re.fullmatch(r"[0-9]{1,20}", bid):
+        raise HTTPException(404, "书源或书号无效")
+    key = site, bid
+    with _lock:
+        cached = _cache.get(key)
+        if not refresh and cached and monotonic() - cached[0] < 300:
+            _cache.move_to_end(key)
+            return cached[1]
+    data = parse_catalog(site, bid, fetch(SITES[site][1].format(bid)))
+    with _lock:
+        _cache[key] = monotonic(), data
+        _cache.move_to_end(key)
+        while len(_cache) > 32:
+            _cache.popitem(last=False)
+    return data
+
+
+def paragraphs(site, html):
+    if site == "qidian":
+        if not re.search(r'"vipStatus"\s*:\s*0\b', html):
+            return []
+        pattern = r'<main id="c-[0-9]+"[^>]*>(.*?)</main>'
+    elif site == "ciweimao":
+        pattern = r'<div class="read-bd" id="J_BookRead">(.*?)</div>'
+    elif site == "qq":
+        pattern = r'<div id="article" class="chapter-content isTxt"[^>]*>(.*?)</div>'
+    else:
+        if not re.search(r'\bvipStatus\s*:\s*0\b', html):
+            return []
+        pattern = r'<div class="read-content j_readContent">(.*?)</div>'
+    block = re.search(pattern, html, re.S)
+    if not block:
+        return []
+    parts = re.split(r"<p\b[^>]*>", block[1])[1:]
+    out = []
+    for part in parts:
+        part = re.split(r"</p>|<script\b|<style\b", part, flags=re.I)[0]
+        if site == "ciweimao":
+            part = re.split(r"<(?:span|a)\b", part)[0]
+        line = plain(part)
+        if line:
+            out.append(line)
+    return out
+
+
+@router.get("/api/reader/{site}/{bid}")
+def catalog(site: str, bid: str, refresh: bool = False):
+    return catalog_for(site, bid, refresh)
+
+
+@router.get("/api/reader/{site}/{bid}/{cid}")
+def chapter(site: str, bid: str, cid: str, response: Response):
+    data = catalog_for(site, bid)
+    entry = next((row for row in data["entries"] if row["id"] == cid), None)
+    if not entry:
+        raise HTTPException(404, "目录中没有这章，请刷新目录")
+    url = SITES[site][2].format(bid=bid, cid=cid)
+    response.headers["Cache-Control"] = "private, no-store"
+    if entry["locked"]:
+        return {"locked": True, "url": url, "paragraphs": []}
+    lines = paragraphs(site, fetch(url))
+    return {"url": url, "paragraphs": lines, "locked": False}
