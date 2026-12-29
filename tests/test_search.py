@@ -16,6 +16,7 @@ class SearchQualityTests(unittest.TestCase):
         self.assertTrue(is_isbn("978-7-04-061053-6"))
         self.assertFalse(is_isbn("978-7-04-061053-7"))
         self.assertEqual(clean_isbn("978-7-04-061053-6"), "9787040610536")
+        self.assertEqual(clean_isbn("ISBN-13: 978-7-04-061053-6"), "9787040610536")
 
     def test_isbn_10(self):
         self.assertTrue(is_isbn("0-306-40615-2"))
